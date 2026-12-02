@@ -1,0 +1,3 @@
+{
+  "node": { "externalPackages": ["viem", "@anthropic-ai/sdk", "zod"] }
+}

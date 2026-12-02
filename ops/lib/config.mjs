@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createPublicClient, createWalletClient, http } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { base, baseSepolia, foundry } from 'viem/chains'
+import ABIS from './abis.json' with { type: 'json' }
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -37,9 +38,10 @@ export const publicClient = createPublicClient({ chain: net.chain, transport: ht
 /** Base mainnet, read only: the real Chainlink feeds the testnet mirrors. */
 export const mainnetClient = createPublicClient({ chain: base, transport: http(NETWORKS.base.rpc, { retryCount: 3 }) })
 
-export function wallet() {
-  const key = process.env.DEPLOYER_KEY
-  if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key)) throw new Error('DEPLOYER_KEY is missing or malformed. Put it in ops/.env.')
+/** Signer from a key in the environment: DEPLOYER_KEY (owner) by default, KEEPER_KEY for the keeper. */
+export function wallet(name = 'DEPLOYER_KEY') {
+  const key = process.env[name]
+  if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key)) throw new Error(`${name} is missing or malformed. Put it in ops/.env.`)
   const account = privateKeyToAccount(key)
   return { account, client: createWalletClient({ account, chain: net.chain, transport: http(net.rpc, { retryCount: 3 }) }) }
 }
@@ -68,7 +70,8 @@ export function saveDeployment(d) {
   writeFileSync(webDeploymentPath, json)
 }
 
-export const BELL24 = () => artifact('Bell24.sol', 'Bell24').abi
+export const BELL24 = () => ABIS.Bell24
+export const MOCK_FEED = () => ABIS.MockFeed
 export const FEED_ABI = [
   { type: 'function', name: 'latestRoundData', stateMutability: 'view', inputs: [], outputs: [
     { type: 'uint80' }, { type: 'int256' }, { type: 'uint256' }, { type: 'uint256' }, { type: 'uint80' },

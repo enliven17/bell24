@@ -63,9 +63,9 @@ async function renewAutopilots(w, b, d, c) {
   }
 }
 
-export async function tick() {
-  const d = loadDeployment()
-  const w = wallet()
+/** One idempotent pass. `d` defaults to the deployment on disk; Convex passes it in. */
+export async function tick(d = loadDeployment()) {
+  const w = wallet(process.env.KEEPER_KEY ? 'KEEPER_KEY' : 'DEPLOYER_KEY')
   const b = bell24(d)
   const now = await chainNow()
   if (!COVERED_YEARS.includes(new Date(now).getUTCFullYear())) log('WARNING: the holiday calendar in lib/time.mjs does not cover this year')
@@ -107,7 +107,7 @@ export async function tick() {
   log(`nothing to do until ${fmtNy(c.phase === 'Locked' ? c.settlesAt : c.closesAt)}`)
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   tick().catch((e) => {
     console.error(e)
     process.exit(1)

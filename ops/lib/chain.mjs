@@ -1,9 +1,9 @@
 // Contract reads and writes shared by the deploy, keeper and demo scripts.
-import { BELL24, FEED_ABI, artifact, log, mainnetClient, publicClient } from './config.mjs'
+import { BELL24, FEED_ABI, MOCK_FEED, log, mainnetClient, publicClient } from './config.mjs'
 
 export const PHASE = ['None', 'Open', 'Locked', 'Finalized', 'Voided']
 export const STATUS = ['None', 'Active', 'Paid', 'Expired', 'Refunded', 'Replaced']
-export const MOCK_FEED_ABI = () => artifact('Mocks.sol', 'MockFeed').abi
+export const MOCK_FEED_ABI = MOCK_FEED
 
 /** Simulate first so a revert reports its reason, then send and wait. Throws if the transaction reverts. */
 export async function send(w, { address, abi, functionName, args = [] }) {

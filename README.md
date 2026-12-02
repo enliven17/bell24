@@ -93,7 +93,7 @@ cd web && npm install && npm run dev
 # ops: deploy to Base Sepolia (needs DEPLOYER_KEY with Sepolia ETH in ops/.env), then run the keeper
 cd ops && npm install
 npm run deploy
-npm run keeper        # one idempotent tick; .github/workflows/keeper.yml runs it every 15 minutes
+npm run keeper        # one idempotent tick; in production a Convex cron (ops/convex) runs it every 15 minutes
 npm run status
 npm run demo -- NVDAc -9 180   # replay a closure in minutes: NVDAc opens -9%, settles 180s later
 ```
