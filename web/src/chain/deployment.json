@@ -1,18 +1,18 @@
 {
-  "network": "anvil",
-  "chainId": 31337,
+  "network": "base-sepolia",
+  "chainId": 84532,
   "testnet": true,
-  "deployBlock": 207,
-  "owner": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "bell24": "0x8f86403a4de0bb5791fa46b8e795c547942fe4cf",
-  "usdc": "0x1613beb3b2c4f22ee086b2b38c1476a3ce7f78e8",
+  "deployBlock": 66544642,
+  "owner": "0xd1fef3b6CaC5ff51f4526A305f8158285c175adb",
+  "bell24": "0x1b762e5c667388f4466257ac1ecd5c8184078528",
+  "usdc": "0x5a3b44529d16d9c357d3cbf3bfe85728741ff174",
   "markets": [
     {
       "symbol": "NVDAc",
       "name": "NVIDIA",
       "ticker": "NVDA",
-      "token": "0x851356ae760d987e095750cceb3bc6014560891c",
-      "feed": "0xf5059a5d33d5853360d16c683c16e67980206f36",
+      "token": "0xf19e95a72c29d27ec664821428296b89f9c17a01",
+      "feed": "0x09b8dbce14de8419f5b10ac11ce9401e2ddf7bd4",
       "mainnetToken": "0xb20000000000000000000078ee7ce2fE4908108C",
       "mainnetFeed": "0x04689a41629776563E6822F76f2e57D148d28513"
     },
@@ -20,8 +20,8 @@
       "symbol": "AAPLc",
       "name": "Apple",
       "ticker": "AAPL",
-      "token": "0x95401dc811bb5740090279ba06cfa8fcf6113778",
-      "feed": "0x998abeb3e57409262ae5b751f60747921b33613e",
+      "token": "0x3ed08ae5df9b99a4bdc4a8f5f814d5428e3b8f24",
+      "feed": "0x16b0d7190eebe37a5530a25bb22c5fd13aff90ed",
       "mainnetToken": "0xb200000000000000000000C2e324d24d7eEcd1fb",
       "mainnetFeed": "0x787f13dEa48Db0897CbCDD985de77809D837F988"
     },
@@ -29,8 +29,8 @@
       "symbol": "METAc",
       "name": "Meta",
       "ticker": "META",
-      "token": "0x70e0ba845a1a0f2da3359c97e0285013525ffc49",
-      "feed": "0x4826533b4897376654bb4d4ad88b7fafd0c98528",
+      "token": "0xbda26fa21225e8c892dc8a6b639d723e7372f80b",
+      "feed": "0xc81b39d1fbc9f9872f5266c88f318bbd3225ae59",
       "mainnetToken": "0xb2000000000000000000008bC8786B856E61707C",
       "mainnetFeed": "0x6526aE6797A76123638b863AeE4dD27Ba4E4b27D"
     },
@@ -38,8 +38,8 @@
       "symbol": "GOOGLc",
       "name": "Alphabet",
       "ticker": "GOOGL",
-      "token": "0x99bba657f2bbc93c02d617f8ba121cb8fc104acf",
-      "feed": "0x0e801d84fa97b50751dbf25036d067dcf18858bf",
+      "token": "0x4852af26f99162e603175dbf08d4ed7c7d26fb72",
+      "feed": "0x8a94bc54a93e18c44fd5650a795104c8ead741e2",
       "mainnetToken": "0xb2000000000000000000002D0BA3164cc74f58B7",
       "mainnetFeed": "0x5bF49E0ffA937CE2FfF033c739aD7C634c4D34F2"
     }

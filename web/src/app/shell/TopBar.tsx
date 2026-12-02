@@ -9,15 +9,18 @@ import { WalletMenu } from './WalletMenu'
 
 const two = (n: number) => String(n).padStart(2, '0')
 
-/** Market open or closed, and how long until that flips. Sales follow the market. */
+/** Market open or closed. While cover sells, counts down to the closure's close; otherwise to the next flip. */
 export function MarketStatus() {
-  const { open, secs } = useMarketClock()
+  const { open, secs: marketSecs } = useMarketClock() // ticks every second
+  const { p, salesOpen } = useApp()
+  const selling = salesOpen && !!p
+  const secs = selling ? Math.max(0, Math.floor((p.closure.closesAt - Date.now()) / 1000)) : marketSecs
   const { h, m, s } = hms(secs)
   return (
     <div className="ap-mkt" aria-live="off">
       <Tag tone={open ? 'blue' : 'ink'}>{open ? 'Market open' : 'Market closed'}</Tag>
       <span className="ap-mkt-text">
-        <span className="ap-mkt-label">{open ? 'Sales close in' : 'Opens in'}</span>
+        <span className="ap-mkt-label">{selling ? 'Sales close in' : open ? 'Market closes in' : 'Opens in'}</span>
         <b className="mono ap-mkt-time" role="timer" aria-label={`${h} hours ${m} minutes`}>
           {h}:{two(m)}:{two(s)}
         </b>
