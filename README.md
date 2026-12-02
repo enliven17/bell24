@@ -63,24 +63,42 @@ bell24 lets holders keep the position and cover the jump. Switch on cover before
   </tr>
 </table>
 
+## How it works
+
+```
+contracts/   Bell24.sol: one contract, an ERC-4626 USDC vault and the cover logic (Foundry, OpenZeppelin 5)
+ops/         keeper, pricing agent, deploy and demo scripts (Node, viem)
+web/         landing page and the /app that reads and writes the contract (React, wagmi, viem)
+```
+
+**Closures.** The keeper schedules each market closure (weekends, holidays, early closes on the NYSE calendar). Cover sells until the bell. At the close the contract locks and records each stock's Chainlink price. Thirty minutes after the open it records the opening price, computes every payout, and the keeper pays them out in USDC. If a price is stale or the keeper is late, the closure voids and every premium is refunded.
+
+**Pricing agent.** For each stock it reads two years of daily bars and the earnings calendar, measures the downside volatility of weekend gaps, and prices the expected payout with a 1.6× load. Rates, scores and a risk note go onchain before sales open, and refresh Friday at noon ET. With `ANTHROPIC_API_KEY` set, Claude writes the note; otherwise a template does.
+
+**Vault.** Underwriters deposit USDC and earn every premium. Cover sold per closure is capped at 20% of the pool, the vault freezes while a closure is under way, and unearned premiums are not counted as assets until the closure settles.
+
+**Autopilot.** Holders set a covered amount, terms and a monthly budget. The keeper renews their cover before every close, capped at what the wallet holds and the budget left this month.
+
+**Testnet.** On Base Sepolia, bell24 uses test USDC and test stock tokens with a faucet. Their price feeds mirror the real Chainlink feeds on Base mainnet, and the Live screen shows the real tokens trading on Base over the weekend.
+
 ## Run it
 
 ```sh
-cd web
-npm install
-npm run dev
+# contracts
+cd contracts && forge test
+
+# web
+cd web && npm install && npm run dev
+
+# ops: deploy to Base Sepolia (needs DEPLOYER_KEY with Sepolia ETH in ops/.env), then run the keeper
+cd ops && npm install
+npm run deploy
+npm run keeper        # one idempotent tick; .github/workflows/keeper.yml runs it every 15 minutes
+npm run status
+npm run demo -- NVDAc -9 180   # replay a closure in minutes: NVDAc opens -9%, settles 180s later
 ```
 
-Vite, React 19, TypeScript, GSAP (ScrollTrigger, SplitText) and Lenis. The app at `/app` runs on demo data: the wallet, quotes and weekend prices are stand-ins until the contracts, the pricing agent and the Chainlink feeds are wired in.
-
-```
-web/src
-  sections/      landing sections (Hero, Proof, Statement, GapScrub, Audience, Agent, Rules, Footer)
-  app/           /app: shell/ (sidebar, top bar), screens/ (Home, Cover, Live, Vault, Agent, Receipts), ui/ (charts, tabs, switch, dialogs)
-  components/    Logo, Halftone, Countdown, SplitReveal, Magnetic, Marquee, RollingNumber
-  market.ts      market clock (New York hours) and the payout and premium maths
-  motion.ts      one Lenis instance on GSAP's ticker
-```
+`ops/.env` takes `NETWORK` (`base-sepolia`, `base` or `anvil`), `DEPLOYER_KEY` and optionally `ANTHROPIC_API_KEY`. The web app reads `web/src/chain/deployment.json`, written by the deploy script, and optionally `VITE_RPC_URL` and `VITE_BUILDER_CODE` (an ERC-8021 builder code appended to every transaction).
 
 ## Brand
 
