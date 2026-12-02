@@ -1,0 +1,21 @@
+{
+  "name": "bell24-ops",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "deploy": "node --env-file-if-exists=.env deploy.mjs",
+    "keeper": "node --env-file-if-exists=.env keeper.mjs",
+    "agent": "node --env-file-if-exists=.env agent.mjs",
+    "demo": "node --env-file-if-exists=.env demo.mjs",
+    "status": "node --env-file-if-exists=.env status.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
+    "viem": "^2.58.8",
+    "zod": "^4.6.7"
+  }
+}

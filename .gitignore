@@ -13,3 +13,9 @@ brand/_s*.mjs
 brand/_sb.mjs
 brand/_sk.mjs
 brand/_ag.mjs
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+contracts/deployments/anvil.json
+node_modules/
+.env
