@@ -1,45 +1,26 @@
 import { useState } from 'react'
 import RollingNumber from '../../components/RollingNumber'
-import { pct, usd, weekendWindow } from '../../market'
-import { CLOSURES, POOL, type Closure } from '../data'
+import { pct, usd } from '../../market'
+import type { ClosureView } from '../../chain/protocol'
+import { toUsdc } from '../../chain/tiers'
+import { tx } from '../../chain/tx'
+import { closureWindow, nyDay, worstGap } from '../format'
 import { useApp } from '../state'
-import {
-  BarChart,
-  Card,
-  cn,
-  compactUsd,
-  Field,
-  IconClock,
-  IconLock,
-  Meter,
-  NumberInput,
-  PageHeader,
-  Segmented,
-  Stat,
-  StatRow,
-  StatusButton,
-  useStatusFlow,
-  TabPanel,
-  Tabs,
-  Tag,
-  useToast,
-} from '../ui'
+import { BarChart, Card, cn, compactUsd, Empty, Field, IconClock, IconLock, Meter, NumberInput, PageHeader, Segmented, Stat, StatRow, TabPanel, Tabs, Tag } from '../ui'
 
-const EXPOSURE = [
-  { sym: 'NVDAc', value: 1480 },
-  { sym: 'AAPLc', value: 620 },
-  { sym: 'GOOGLc', value: 540 },
-  { sym: 'METAc', value: 500 },
-]
-const SEED_DEPOSIT = 2500
+const settled = (c: ClosureView) => c.phase === 'Finalized'
+const net = (c: ClosureView) => c.premiums - c.owed
 
 export function Vault() {
-  const { state } = useApp()
-  const pool = POOL.size - SEED_DEPOSIT + state.deposit + state.queued
-  const share = state.deposit / pool
-  const calm = CLOSURES.filter((c) => !c.paid).length
-  const net = CLOSURES.reduce((n, c) => n + c.premiums - c.paid, 0)
-  const cap = pool * POOL.cap
+  const { p, stocks } = useApp()
+  const pool = p?.pool.total ?? 0
+  const mine = p?.user?.deposit ?? 0
+  const share = pool ? mine / pool : 0
+  const done = (p?.history ?? []).filter(settled)
+  const calm = done.filter((c) => c.owed === 0).length
+  const kept = done.reduce((n, c) => n + net(c), 0)
+  const cap = (pool * (p?.pool.capBps ?? 0)) / 10_000
+  const exposure = (p?.markets ?? []).reduce((n, m) => n + m.exposure, 0)
 
   return (
     <>
@@ -51,52 +32,51 @@ export function Vault() {
 
       <StatRow cols={5}>
         <Stat variant="accent" label="Pool size" value={<RollingNumber value={pool} format={(n) => usd(n, 0)} />} sub="One pool backs every stock" />
-        <Stat variant="tile" label="Your deposit" value={<RollingNumber value={state.deposit} format={(n) => usd(n, 0)} />} sub={`${pct(share * 100, 1).replace('+', '')} of the pool`} />
-        <Stat variant="tile" label="Premiums earned" value={usd(net * (SEED_DEPOSIT / POOL.size) * 0.4, 2)} sub="Yours, since first deposit" tone="up" />
-        <Stat variant="tile" label="Trailing APR" value={pct(POOL.apr * 100, 1).replace('+', '')} sub="Last 12 closures, net" />
-        <Stat variant="tile" label="Closures" value={`${calm} calm`} sub={`${CLOSURES.length - calm} paid out of ${CLOSURES.length}`} />
+        <Stat variant="tile" label="Your deposit" value={<RollingNumber value={mine} format={(n) => usd(n, 0)} />} sub={`${pct(share * 100, 1).replace('+', '')} of the pool`} />
+        <Stat variant="tile" label="Net premiums kept" value={usd(kept, 2)} sub="Pool, all settled closures" tone={kept >= 0 ? 'up' : 'down'} />
+        <Stat variant="tile" label="Free capital" value={usd(p?.pool.free ?? 0, 0)} sub={p?.pool.frozen ? 'Frozen until settlement' : 'Not backing cover now'} />
+        <Stat variant="tile" label="Closures" value={`${calm} calm`} sub={`${done.length - calm} paid out of ${done.length}`} />
       </StatRow>
 
       <div className="ap-grid">
         <div className="ap-span-8 ap-stack-col">
-          <PremiumsCard share={share} />
+          <PremiumsCard rows={done} share={share} />
           <Card title="Exposure this closure" kicker="Assumes every stock gaps together">
             <div className="ap-exposure-head">
-              <b className="mono">{usd(POOL.exposure, 0)}</b>
-              <span>of a {usd(cap, 0)} cap ({POOL.cap * 100}% of the pool)</span>
+              <b className="mono">{usd(exposure, 0)}</b>
+              <span>
+                of a {usd(cap, 0)} cap ({(p?.pool.capBps ?? 0) / 100}% of the pool)
+              </span>
             </div>
-            <Meter
-              label="Exposure against the cap"
-              value={POOL.exposure}
-              max={cap}
-              tone={POOL.exposure / cap > 0.85 ? 'orange' : 'blue'}
-              marks={[{ at: cap * 0.85, label: 'Sales pause at 85%' }]}
-            />
+            <Meter label="Exposure against the cap" value={exposure} max={cap || 1} tone={cap && exposure / cap > 0.85 ? 'orange' : 'blue'} />
             <ul className="ap-expo-list">
-              {EXPOSURE.map((e) => (
-                <li key={e.sym}>
-                  <span>{e.sym}</span>
-                  <span className="ap-expo-bar">
-                    <span style={{ width: `${(e.value / POOL.exposure) * 100}%` }} />
-                  </span>
-                  <b className="mono">{usd(e.value, 0)}</b>
-                </li>
-              ))}
+              {stocks.map((s) => {
+                const e = p?.markets[s.index]?.exposure ?? 0
+                return (
+                  <li key={s.sym}>
+                    <span>{s.sym}</span>
+                    <span className="ap-expo-bar">
+                      <span style={{ width: `${exposure ? (e / exposure) * 100 : 0}%` }} />
+                    </span>
+                    <b className="mono">{usd(e, 0)}</b>
+                  </li>
+                )
+              })}
             </ul>
           </Card>
-          <HistoryCard />
+          <HistoryCard rows={done} />
         </div>
         <div className="ap-span-4 ap-sticky-col">
-          <DepositCard pool={pool} />
+          <DepositCard pool={pool} perClosure={done.length ? done.reduce((n, c) => n + c.premiums, 0) / done.length : (p?.closure.premiums ?? 0)} />
         </div>
       </div>
     </>
   )
 }
 
-function PremiumsCard({ share }: { share: number }) {
+function PremiumsCard({ rows: all, share }: { rows: ClosureView[]; share: number }) {
   const [view, setView] = useState<'pool' | 'yours'>('pool')
-  const rows = CLOSURES.slice(0, 16).reverse()
+  const rows = all.slice(0, 16).reverse()
   const k = view === 'pool' ? 1 : share
   return (
     <Card
@@ -110,51 +90,63 @@ function PremiumsCard({ share }: { share: number }) {
           onChange={setView}
           options={[
             { value: 'pool', label: 'Pool' },
-            { value: 'yours', label: 'Yours' },
+            { value: 'yours', label: 'Your share' },
           ]}
         />
       }
     >
-      <BarChart
-        key={view}
-        height={220}
-        series={[{ name: 'Net', tone: 'blue' }]}
-        data={rows.map((c) => ({ label: c.label, values: [(c.premiums - c.paid) * k], tones: [c.paid ? 'orange' : 'blue'] }))}
-        format={(n) => (n < 0 ? `−${usd(-n)}` : usd(n))}
-        axisFormat={compactUsd}
-        label={`Net premiums per closure for ${view === 'pool' ? 'the pool' : 'your share'}`}
-        tooltip={(d, i) => {
-          const c = rows[i]
-          return (
-            <>
-              <span>Week of {c.label}</span>
-              <b className="mono">{usd(c.premiums * k)} in</b>
-              {c.paid > 0 && <b className="mono ap-is-down">{usd(c.paid * k)} paid out</b>}
-              <span>Net {d.values[0] < 0 ? `−${usd(-d.values[0])}` : usd(d.values[0])}</span>
-            </>
-          )
-        }}
-      />
+      {rows.length ? (
+        <BarChart
+          key={view}
+          height={220}
+          series={[{ name: 'Net', tone: 'blue' }]}
+          data={rows.map((c) => ({ label: nyDay(c.closesAt), values: [net(c) * k], tones: [c.owed ? 'orange' : 'blue'] }))}
+          format={(n) => (n < 0 ? `−${usd(-n)}` : usd(n))}
+          axisFormat={compactUsd}
+          label={`Net premiums per closure for ${view === 'pool' ? 'the pool' : 'your current share'}`}
+          tooltip={(d, i) => {
+            const c = rows[i]
+            return (
+              <>
+                <span>Closed {nyDay(c.closesAt)}</span>
+                <b className="mono">{usd(c.premiums * k)} in</b>
+                {c.owed > 0 && <b className="mono ap-is-down">{usd(c.owed * k)} paid out</b>}
+                <span>Net {d.values[0] < 0 ? `−${usd(-d.values[0])}` : usd(d.values[0])}</span>
+              </>
+            )
+          }}
+        />
+      ) : (
+        <Empty icon={<IconClock size={28} />} title="No settled closures yet" body="Each weekend adds a bar here once it settles Monday morning." />
+      )}
     </Card>
   )
 }
 
-function HistoryCard() {
-  const ordered = [...CLOSURES].reverse()
-  const [sel, setSel] = useState<Closure>(CLOSURES[0])
-  const calm = CLOSURES.filter((c) => !c.paid).length
+function HistoryCard({ rows }: { rows: ClosureView[] }) {
+  const ordered = [...rows].reverse()
+  const [selId, setSel] = useState<number | null>(null)
+  const sel = rows.find((c) => c.id === selId) ?? rows[0]
+  const calm = rows.filter((c) => !c.owed).length
+  if (!sel)
+    return (
+      <Card title="History" kicker="Closures">
+        <p className="ap-muted">The first closure settles Monday after the open. It shows up here then.</p>
+      </Card>
+    )
+  const w = worstGap(sel)
   return (
-    <Card title={`${CLOSURES.length} closures. ${calm} calm, ${CLOSURES.length - calm} paid out.`} kicker="History">
+    <Card title={`${rows.length} closures. ${calm} calm, ${rows.length - calm} paid out.`} kicker="History">
       <div className="ap-closures" role="group" aria-label="Past closures, oldest first">
         {ordered.map((c) => (
           <button
             key={c.id}
             type="button"
-            className={cn('ap-closure', c.paid ? 'ap-is-paid' : 'ap-is-calm', sel.id === c.id && 'ap-is-sel')}
-            aria-label={`${c.kind}, week of ${c.label}: ${c.paid ? `paid ${usd(c.paid, 0)}` : 'calm'}`}
-            onMouseEnter={() => setSel(c)}
-            onFocus={() => setSel(c)}
-            onClick={() => setSel(c)}
+            className={cn('ap-closure', c.owed ? 'ap-is-paid' : 'ap-is-calm', sel.id === c.id && 'ap-is-sel')}
+            aria-label={`Closure of ${nyDay(c.closesAt)}: ${c.owed ? `paid ${usd(c.owed, 0)}` : 'calm'}`}
+            onMouseEnter={() => setSel(c.id)}
+            onFocus={() => setSel(c.id)}
+            onClick={() => setSel(c.id)}
           />
         ))}
       </div>
@@ -170,55 +162,53 @@ function HistoryCard() {
       <dl className="ap-closure-detail" aria-live="polite">
         <div>
           <dt>Closure</dt>
-          <dd>
-            {sel.kind}, {sel.label}
-          </dd>
+          <dd>Closed {nyDay(sel.closesAt)}</dd>
         </div>
         <div>
           <dt>Reopened</dt>
-          <dd>{sel.opened}</dd>
+          <dd>{nyDay(sel.opensAt)}</dd>
         </div>
         <div>
           <dt>Premiums in</dt>
-          <dd className="mono">{usd(sel.premiums, 0)}</dd>
+          <dd className="mono">{usd(sel.premiums, 2)}</dd>
         </div>
         <div>
           <dt>Paid out</dt>
-          <dd className={cn('mono', sel.paid > 0 && 'ap-is-down')}>{sel.paid ? usd(sel.paid, 0) : 'Nothing'}</dd>
+          <dd className={cn('mono', sel.owed > 0 && 'ap-is-down')}>{sel.owed ? usd(sel.owed, 2) : 'Nothing'}</dd>
         </div>
         <div>
           <dt>Largest gap</dt>
-          <dd className="mono">
-            {sel.worst.sym} {pct(sel.worst.gap)}
-          </dd>
+          <dd className="mono">{w.sym ? `${w.sym} ${pct(w.gap)}` : 'n/a'}</dd>
         </div>
       </dl>
     </Card>
   )
 }
 
-function DepositCard({ pool }: { pool: number }) {
-  const { state, dispatch, connect, log } = useApp()
-  const toast = useToast()
+function DepositCard({ pool, perClosure }: { pool: number; perClosure: number }) {
+  const { p, address, connect, connecting, act, busy, autopilotReserve } = useApp()
   const [tab, setTab] = useState<'deposit' | 'withdraw'>('deposit')
   const [amount, setAmount] = useState(500)
-  const win = weekendWindow()
-  const max = tab === 'deposit' ? state.usdc : state.deposit
+  const u = p?.user
+  const frozen = !!p?.pool.frozen
+  const win = closureWindow(p?.closure)
+  const deposited = u?.deposit ?? 0
+  const max = tab === 'deposit' ? (u?.usdc ?? 0) : (u?.maxWithdraw ?? 0)
   const over = amount > max
-  const valid = amount > 0 && !over
-  const nextShare = tab === 'deposit' ? (state.deposit + amount) / (pool + amount) : Math.max(state.deposit - amount, 0) / pool
-  const { status, run } = useStatusFlow()
+  const valid = amount > 0 && !over && !frozen && !busy
+  const nextShare = tab === 'deposit' ? (deposited + amount) / (pool + amount || 1) : Math.max(deposited - amount, 0) / (pool - amount || 1)
 
   const commit = () => {
-    if (tab === 'deposit') {
-      dispatch({ type: 'deposit', amount })
-      log({ kind: 'deposit', title: 'Deposited to the vault', detail: `Pool share ${pct(nextShare * 100).replace('+', '')}`, amount, unit: 'usdc' })
-      toast({ title: `Deposited ${usd(amount, 0)} USDC`, body: 'Your share earns from the next closure.', tone: 'blue' })
-    } else {
-      dispatch({ type: 'withdraw', amount })
-      log({ kind: 'withdraw', title: 'Withdrawal queued', detail: 'Processed between closures', amount: -amount, unit: 'usdc' })
-      toast({ title: `Withdrawal of ${usd(amount, 0)} queued`, body: `Processed ${win.active ? 'after settlement, Mon 10:00am ET' : 'before the next closure'}.` })
-    }
+    if (!address || !u) return
+    if (tab === 'deposit')
+      return act({ pending: 'Depositing', done: `Deposited ${usd(amount, 0)} USDC`, body: 'Your share earns from the next closure.' }, () =>
+        tx.deposit(toUsdc(amount), toUsdc(u.allowance), autopilotReserve(), address),
+      )
+    // Withdrawing everything goes by shares, so no dust is left behind.
+    const all = amount >= Math.floor(deposited) && u.maxWithdraw >= deposited - 0.01
+    return act({ pending: 'Withdrawing', done: `Withdrew ${usd(amount, 0)} USDC` }, () =>
+      all ? tx.redeemAll(u.shares, address) : tx.withdraw(toUsdc(amount), address),
+    )
   }
 
   return (
@@ -229,7 +219,7 @@ function DepositCard({ pool }: { pool: number }) {
         value={tab}
         onChange={(t) => {
           setTab(t)
-          setAmount(Math.min(500, t === 'deposit' ? state.usdc : state.deposit))
+          setAmount(Math.floor(Math.min(500, t === 'deposit' ? (u?.usdc ?? 0) : (u?.maxWithdraw ?? 0))))
         }}
         options={[
           { value: 'deposit', label: 'Deposit' },
@@ -240,10 +230,24 @@ function DepositCard({ pool }: { pool: number }) {
         <Field
           label="Amount"
           htmlFor="vault-amount"
-          aside={<span className="mono">{tab === 'deposit' ? 'Wallet' : 'Deposited'} {usd(max, 0)}</span>}
-          error={over ? `You have ${usd(max)} available.` : undefined}
+          aside={
+            <span className="mono">
+              {tab === 'deposit' ? 'Wallet' : 'Withdrawable'} {usd(max, 0)}
+            </span>
+          }
+          error={address && over ? `You have ${usd(max)} available.` : undefined}
         >
-          <NumberInput id="vault-amount" size="lg" value={amount} onChange={setAmount} onMax={() => setAmount(Math.floor(max))} suffix="USDC" prefix="" invalid={over} describedBy="vault-amount-msg" />
+          <NumberInput
+            id="vault-amount"
+            size="lg"
+            value={amount}
+            onChange={setAmount}
+            onMax={() => setAmount(Math.floor(max * 100) / 100)}
+            suffix="USDC"
+            prefix=""
+            invalid={!!address && over}
+            describedBy="vault-amount-msg"
+          />
         </Field>
         <dl className="ap-kv">
           <div>
@@ -252,45 +256,44 @@ function DepositCard({ pool }: { pool: number }) {
           </div>
           <div>
             <dt>Per calm closure</dt>
-            <dd className="mono">about {usd(nextShare * 190)}</dd>
+            <dd className="mono">about {usd(nextShare * perClosure)}</dd>
           </div>
-          {state.queued > 0 && (
+          {tab === 'withdraw' && deposited > max + 0.01 && (
             <div>
-              <dt>Queued to withdraw</dt>
-              <dd className="mono">{usd(state.queued, 0)}</dd>
+              <dt>Backing cover now</dt>
+              <dd className="mono">{usd(deposited - max, 0)}</dd>
             </div>
           )}
         </dl>
-        {tab === 'withdraw' && (
+        {(frozen || tab === 'withdraw') && (
           <div className="ap-notice ap-notice-compact">
-            <span className="ap-notice-icon">{win.active ? <IconLock size={18} /> : <IconClock size={18} />}</span>
+            <span className="ap-notice-icon">{frozen ? <IconLock size={18} /> : <IconClock size={18} />}</span>
             <div>
-              <b>{win.active ? 'Locked during this closure.' : 'Processed between closures.'}</b>
+              <b>{frozen ? 'Frozen during this closure.' : 'Withdraw any time between closures.'}</b>
               <p>
-                {win.active
-                  ? 'Requests queue now and pay out after settlement, Mon 10:00am ET.'
-                  : 'Requests made now pay out before Friday 4:00pm ET.'}{' '}
-                Exposure already sold stays backed.
+                {frozen
+                  ? `Deposits and withdrawals reopen once the closure settles${win.settles ? `, ${win.settles}` : ''}.`
+                  : 'Capital that backs cover already sold stays in until the closure settles.'}
               </p>
             </div>
           </div>
         )}
-        {state.wallet ? (
-          <StatusButton
-            className="ap-ui-btn-orange ap-ui-btn-block ap-ui-btn-lg"
-            status={status}
-            disabled={!valid}
-            onClick={() => run(commit)}
-            idle={tab === 'deposit' ? `Deposit ${amount > 0 ? usd(amount, 0) : ''}` : 'Queue withdrawal'}
-            loading={tab === 'deposit' ? 'Depositing' : 'Queueing'}
-            success={tab === 'deposit' ? 'Deposited' : 'Queued'}
-          />
+        {address ? (
+          <button type="button" className="ap-ui-btn ap-ui-btn-orange ap-ui-btn-block ap-ui-btn-lg" disabled={!valid} aria-busy={!!busy} onClick={commit}>
+            {busy === 'Depositing' || busy === 'Withdrawing'
+              ? 'Confirm in your wallet'
+              : tab === 'deposit'
+                ? `Deposit ${amount > 0 ? usd(amount, 0) : ''}`
+                : `Withdraw ${amount > 0 ? usd(amount, 0) : ''}`}
+          </button>
         ) : (
-          <button type="button" className="ap-ui-btn ap-ui-btn-ink ap-ui-btn-block ap-ui-btn-lg" onClick={connect} disabled={state.connecting}>
-            {state.connecting ? 'Connecting' : 'Connect wallet'}
+          <button type="button" className="ap-ui-btn ap-ui-btn-ink ap-ui-btn-block ap-ui-btn-lg" onClick={() => connect()} disabled={connecting}>
+            {connecting ? 'Connecting' : 'Connect wallet'}
           </button>
         )}
-        <p className="ap-fine">Underwriters lose when a closure gaps hard. Payouts per closure are capped at {POOL.cap * 100}% of the pool.</p>
+        <p className="ap-fine">
+          Underwriters lose when a closure gaps hard. Cover sold per closure is capped at {(p?.pool.capBps ?? 0) / 100}% of the pool.
+        </p>
       </TabPanel>
     </Card>
   )

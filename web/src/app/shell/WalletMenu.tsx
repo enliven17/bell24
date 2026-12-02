@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { BaseMark } from '../../components/Logo'
-import { STOCKS, usd } from '../../market'
+import { usd } from '../../market'
+import { D, addressUrl, chain } from '../../chain/config'
+import { tx } from '../../chain/tx'
 import { shortAddr, useApp } from '../state'
 import { IconChevron, CopyButton, IconExit, IconWallet, useToast } from '../ui'
 
@@ -27,7 +29,7 @@ export function Identicon({ address, size = 28 }: { address: string; size?: numb
 }
 
 export function WalletMenu() {
-  const { state, dispatch, connect } = useApp()
+  const { address, connecting, connect, disconnect, hasInjected, p, stocks, current, act, busy } = useApp()
   const toast = useToast()
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
@@ -50,16 +52,39 @@ export function WalletMenu() {
     }
   }, [open])
 
-  if (!state.wallet)
+  if (!address)
     return (
-      <button type="button" className="ap-ui-btn ap-ui-btn-ink ap-wallet-btn" onClick={connect} disabled={state.connecting} aria-busy={state.connecting}>
-        {state.connecting ? <span className="ap-spinner" aria-hidden="true" /> : <IconWallet size={18} />}
-        <span className="ap-wallet-label">{state.connecting ? 'Connecting' : 'Connect wallet'}</span>
-      </button>
+      <div className="ap-wallet" ref={wrap}>
+        <button
+          ref={btn}
+          type="button"
+          className="ap-ui-btn ap-ui-btn-ink ap-wallet-btn"
+          onClick={() => (hasInjected ? setOpen((o) => !o) : connect('base'))}
+          disabled={connecting}
+          aria-busy={connecting}
+          aria-expanded={hasInjected ? open : undefined}
+          aria-controls={hasInjected ? id : undefined}
+        >
+          {connecting ? <span className="ap-spinner" aria-hidden="true" /> : <IconWallet size={18} />}
+          <span className="ap-wallet-label">{connecting ? 'Connecting' : 'Connect wallet'}</span>
+        </button>
+        {open && (
+          <div className="ap-wallet-menu" id={id}>
+            <div className="ap-wallet-actions ap-wallet-actions-col">
+              <button type="button" className="ap-ui-btn ap-ui-btn-ink" onClick={() => (setOpen(false), connect('base'))}>
+                <BaseMark size={16} /> Base Account
+              </button>
+              <button type="button" className="ap-ui-btn ap-ui-btn-line" onClick={() => (setOpen(false), connect('injected'))}>
+                <IconWallet size={16} /> Browser wallet
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     )
 
-  const held = STOCKS.reduce((n, s) => n + s.held, 0)
-  const addr = state.wallet
+  const held = stocks.reduce((n, s) => n + s.held, 0)
+  const u = p?.user
 
   return (
     <div className="ap-wallet" ref={wrap}>
@@ -71,25 +96,25 @@ export function WalletMenu() {
         aria-controls={id}
         onClick={() => setOpen((o) => !o)}
       >
-        <Identicon address={addr} size={24} />
-        <span className="ap-wallet-label mono">{shortAddr(addr)}</span>
+        <Identicon address={address} size={24} />
+        <span className="ap-wallet-label mono">{shortAddr(address)}</span>
         <IconChevron size={16} className={open ? 'ap-flip' : undefined} />
       </button>
       {open && (
         <div className="ap-wallet-menu" id={id}>
           <div className="ap-wallet-head">
-            <Identicon address={addr} size={44} />
+            <Identicon address={address} size={44} />
             <div>
-              <b className="mono">{shortAddr(addr)}</b>
+              <b className="mono">{shortAddr(address)}</b>
               <span className="ap-wallet-net">
-                <BaseMark size={14} /> Base mainnet
+                <BaseMark size={14} /> {chain.name}
               </span>
             </div>
           </div>
           <dl className="ap-wallet-rows">
             <div>
               <dt>USDC</dt>
-              <dd className="mono">{usd(state.usdc)}</dd>
+              <dd className="mono">{usd(u?.usdc ?? 0)}</dd>
             </div>
             <div>
               <dt>Stock tokens</dt>
@@ -97,28 +122,47 @@ export function WalletMenu() {
             </div>
             <div>
               <dt>Active cover</dt>
-              <dd className="mono">{Object.keys(state.policies).length} positions</dd>
+              <dd className="mono">{Object.keys(current).length} positions</dd>
             </div>
             <div>
               <dt>In the vault</dt>
-              <dd className="mono">{usd(state.deposit)}</dd>
+              <dd className="mono">{usd(u?.deposit ?? 0)}</dd>
             </div>
           </dl>
+          {D.testnet && (
+            <button
+              type="button"
+              className="ap-ui-btn ap-ui-btn-orange ap-ui-btn-block"
+              disabled={!!busy}
+              onClick={() =>
+                act({ pending: 'Minting', done: 'Test tokens added', body: '10,000 test USDC and about $5,000 of each stock token.' }, () =>
+                  tx.faucet(stocks.map((s) => s.token)),
+                )
+              }
+            >
+              {busy === 'Minting' ? 'Minting test tokens' : 'Get test tokens'}
+            </button>
+          )}
           <div className="ap-wallet-actions">
             <CopyButton
-              text={addr}
+              text={address}
               className="ap-ui-btn ap-ui-btn-line ap-ui-btn-sm"
               onCopied={(ok) => !ok && toast({ title: 'Could not copy', body: 'Your browser blocked clipboard access.', tone: 'orange' })}
             >
               Copy address
             </CopyButton>
+            {addressUrl(address) && (
+              <a className="ap-ui-btn ap-ui-btn-line ap-ui-btn-sm" href={addressUrl(address)} target="_blank" rel="noreferrer">
+                Basescan
+              </a>
+            )}
             <button
               type="button"
               className="ap-ui-btn ap-ui-btn-line ap-ui-btn-sm"
               onClick={() => {
                 setOpen(false)
-                dispatch({ type: 'disconnect' })
-                toast({ title: 'Wallet disconnected', body: 'Showing the demo wallet.' })
+                disconnect()
+                toast({ title: 'Wallet disconnected' })
               }}
             >
               <IconExit size={16} /> Disconnect

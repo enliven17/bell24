@@ -11,7 +11,8 @@
     "agent": "node --env-file-if-exists=.env agent.mjs",
     "demo": "node --env-file-if-exists=.env demo.mjs",
     "status": "node --env-file-if-exists=.env status.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "abi": "node export-abi.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",

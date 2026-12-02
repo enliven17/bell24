@@ -4,6 +4,7 @@
 import { MAINNET_USDC, MARKETS, NETWORK, artifact, log, net, publicClient, saveDeployment, wallet } from './lib/config.mjs'
 import { bell24, deployContract, mainnetPrice, send } from './lib/chain.mjs'
 import { tick } from './keeper.mjs'
+import { exportAbi } from './export-abi.mjs'
 
 const SEED_USDC = 50_000n * 10n ** 6n
 const FAUCET_USDC = 10_000n * 10n ** 6n
@@ -59,6 +60,7 @@ async function main() {
     markets: markets.map(({ symbol, name, ticker, token: t, feed, mainnetToken, mainnetFeed }) => ({ symbol, name, ticker, token: t, feed, mainnetToken, mainnetFeed })),
   }
   saveDeployment(d)
+  exportAbi()
   log('wrote contracts/deployments and web/src/chain/deployment.json')
 
   if (net.testnet) {

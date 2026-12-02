@@ -1,7 +1,6 @@
 import Link from '../../components/Link'
 import { BuiltOnBase, Logo } from '../../components/Logo'
-import { weekendWindow } from '../../market'
-import { RISK_NOTE } from '../data'
+import { closureWindow } from '../format'
 import { useApp } from '../state'
 import { cn, Tag } from '../ui'
 import { NAV, normalize } from './nav'
@@ -10,10 +9,10 @@ const GROUPS = ['Protect', 'Earn', 'Insight'] as const
 
 /** Desktop navigation: full labels from 1100px, an icon rail between 768 and 1100px. */
 export function Sidebar({ path }: { path: string }) {
-  const { state } = useApp()
+  const { p, current, note } = useApp()
   const here = normalize(path)
-  const win = weekendWindow()
-  const active = Object.keys(state.policies).length
+  const win = closureWindow(p?.closure)
+  const active = Object.keys(current).length
 
   return (
     <aside className="ap-side" aria-label="App navigation">
@@ -45,13 +44,13 @@ export function Sidebar({ path }: { path: string }) {
         <div className="ap-side-closure">
           <span className="ap-side-group-label">{win.active ? 'Closure under way' : 'Next closure'}</span>
           <b>
-            {win.from}, 4:00pm
+            {win.from}, {win.fromTime}
             <br />
-            to {win.to}, 9:30am ET
+            to {win.to}, {win.toTime} ET
           </b>
           <div className="ap-side-closure-row">
             <span>Agent risk</span>
-            <Tag tone="orange">{RISK_NOTE.level}</Tag>
+            <Tag tone="orange">{note?.level ?? 'Pending'}</Tag>
           </div>
         </div>
         <BuiltOnBase />

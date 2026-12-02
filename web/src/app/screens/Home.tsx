@@ -1,40 +1,27 @@
-import { useMemo, useState } from 'react'
 import Link from '../../components/Link'
 import RollingNumber from '../../components/RollingNumber'
-import { payout, pct, STOCKS, usd, type Stock } from '../../market'
+import { pct, usd } from '../../market'
 import { navigate } from '../../router'
-import { portfolioSeries, RISK_NOTE, STOCK_RISK } from '../data'
-import { quoteFor, useApp } from '../state'
-import {
-  AreaChart,
-  Card,
-  compactUsd,
-  GapBars,
-  IconArrow,
-  IconPlus,
-  IconWallet,
-  PageHeader,
-  Segmented,
-  Skeleton,
-  Table,
-  type Column,
-} from '../ui'
+import { D, chain } from '../../chain/config'
+import type { AutopilotView, PolicyView } from '../../chain/protocol'
+import { tx } from '../../chain/tx'
+import { useApp, type StockView } from '../state'
+import { Card, GapBars, IconArrow, IconPlus, IconWallet, PageHeader, Skeleton, Table, type Column } from '../ui'
 import { ActivityList, CoverTag, RiskBars, StockCell } from './parts'
 
-const RANGES = { '1W': 7, '1M': 30, '3M': 90 } as const
-type Range = keyof typeof RANGES
 const fmt0 = (n: number) => usd(n, 0)
 const fmt2 = (n: number) => usd(n)
 
 export function Home({ onProtect }: { onProtect: (sym: string) => void }) {
-  const { state, connect } = useApp()
-  const held = STOCKS.filter((s) => s.held > 0)
+  const { address, connecting, connect, stocks, current, autopilot, note, activity, act, busy, p } = useApp()
+  const held = stocks.filter((s) => s.held > 0)
   const total = held.reduce((n, s) => n + s.held, 0)
-  const covered = held.reduce((n, s) => n + (state.policies[s.sym]?.amount ?? 0), 0)
-  const exposed = total - covered
-  const open = held.filter((s) => !state.policies[s.sym])
-  const premiums = Object.entries(state.policies).reduce((n, [sym, p]) => n + quoteFor(sym, p), 0)
-  const maxPay = Object.values(state.policies).reduce((n, p) => n + payout(p.amount, 1, p.deductible, p.limit), 0)
+  const covered = held.reduce((n, s) => n + Math.min(current[s.sym]?.covered ?? 0, s.held), 0)
+  const exposed = Math.max(0, total - covered)
+  const open = held.filter((s) => !current[s.sym])
+  const policies = Object.values(current)
+  const premiums = policies.reduce((n, x) => n + x.premium, 0)
+  const maxPay = policies.reduce((n, x) => n + x.covered * (x.limit - x.deductible), 0)
 
   const protect = (sym: string) => {
     onProtect(sym)
@@ -46,9 +33,13 @@ export function Home({ onProtect }: { onProtect: (sym: string) => void }) {
       <PageHeader
         title="Portfolio"
         sub={
-          open.length
-            ? `${open.length} ${open.length === 1 ? 'position is' : 'positions are'} open to the Monday gap.`
-            : 'Every position is covered for the next closure.'
+          !address
+            ? 'Connect a wallet to see your stock tokens.'
+            : !held.length
+              ? 'No stock tokens in this wallet yet.'
+              : open.length
+                ? `${open.length} ${open.length === 1 ? 'position is' : 'positions are'} open to the Monday gap.`
+                : 'Every position is covered for the next closure.'
         }
         actions={
           <Link className="ap-ui-btn ap-ui-btn-orange" href="/app/cover">
@@ -57,20 +48,40 @@ export function Home({ onProtect }: { onProtect: (sym: string) => void }) {
         }
       />
 
-      {!state.wallet && (
+      {!address && (
         <div className="ap-banner">
           <IconWallet size={20} />
           <p>
-            <b>You are looking at a demo wallet.</b> Connect to detect your own stock tokens on Base.
+            <b>No wallet connected.</b> Connect to read your stock tokens on {chain.name}.
           </p>
-          <button type="button" className="ap-ui-btn ap-ui-btn-ink ap-ui-btn-sm" onClick={connect} disabled={state.connecting}>
-            {state.connecting ? 'Connecting' : 'Connect wallet'}
+          <button type="button" className="ap-ui-btn ap-ui-btn-ink ap-ui-btn-sm" onClick={() => connect()} disabled={connecting}>
+            {connecting ? 'Connecting' : 'Connect wallet'}
+          </button>
+        </div>
+      )}
+      {address && D.testnet && p?.user && !held.length && (
+        <div className="ap-banner">
+          <IconWallet size={20} />
+          <p>
+            <b>This is a testnet.</b> Mint test USDC and test stock tokens to try cover end to end.
+          </p>
+          <button
+            type="button"
+            className="ap-ui-btn ap-ui-btn-ink ap-ui-btn-sm"
+            disabled={!!busy}
+            onClick={() =>
+              act({ pending: 'Minting', done: 'Test tokens added', body: '10,000 test USDC and about $5,000 of each stock token.' }, () =>
+                tx.faucet(stocks.map((x) => x.token)),
+              )
+            }
+          >
+            {busy === 'Minting' ? 'Minting' : 'Get test tokens'}
           </button>
         </div>
       )}
 
       <div className="ap-grid">
-        <PortfolioCard total={total} />
+        <HoldingsCard total={total} rows={held} />
         <Card className="ap-span-4 ap-coverage" kicker="Next closure" title="Covered vs exposed">
           <div className="ap-coverage-big">
             <b className="mono">
@@ -114,25 +125,29 @@ export function Home({ onProtect }: { onProtect: (sym: string) => void }) {
         <Card
           className="ap-span-12"
           title="Positions"
-          kicker={`${held.length} stock tokens detected`}
+          kicker={address ? `${held.length} stock tokens detected` : 'Stocks the pool covers'}
           action={
             <Link className="ap-ui-btn ap-ui-btn-line ap-ui-btn-sm" href="/app/live">
               Live view <IconArrow size={16} />
             </Link>
           }
         >
-          {state.connecting ? <TableSkeleton /> : <Positions rows={held} onProtect={protect} />}
+          {connecting || (address && !p?.user) ? (
+            <TableSkeleton />
+          ) : (
+            <Positions rows={address ? held : stocks} onProtect={protect} current={current} autopilot={autopilot} />
+          )}
         </Card>
 
         <Card className="ap-span-7 ap-risk-card" tone="orange" kicker="This weekend's risk" as="article">
           <div className="ap-risk-top">
-            <b className="ap-risk-level">{RISK_NOTE.level}</b>
+            <b className="ap-risk-level">{note?.level ?? 'Pending'}</b>
             <div>
-              <p className="ap-risk-headline">{RISK_NOTE.headline}</p>
-              <p className="ap-risk-body">{RISK_NOTE.body}</p>
+              <p className="ap-risk-headline">{note?.headline ?? 'The agent has not priced this closure yet.'}</p>
+              <p className="ap-risk-body">{note?.body ?? 'Its note and prices land onchain before sales open.'}</p>
             </div>
           </div>
-          <RiskBars syms={Object.keys(STOCK_RISK)} tone="orange" />
+          <RiskBars syms={stocks.map((x) => x.sym)} tone="orange" />
           <div className="ap-risk-foot">
             <span>Score out of 100 and premium multiplier, set by the pricing agent.</span>
             <Link className="ap-ui-btn ap-ui-btn-paper ap-ui-btn-sm" href="/app/agent">
@@ -141,20 +156,16 @@ export function Home({ onProtect }: { onProtect: (sym: string) => void }) {
           </div>
         </Card>
 
-        <Card className="ap-span-5" title="Recent activity" kicker="Policies, payouts, renewals">
-          <ActivityList items={state.activity.slice(0, 6)} />
+        <Card className="ap-span-5" title="Recent activity" kicker="Policies, payouts, refunds">
+          {activity.length ? <ActivityList items={activity.slice(0, 6)} /> : <p className="ap-muted">Nothing yet. Cover you buy shows up here.</p>}
         </Card>
       </div>
     </>
   )
 }
 
-function PortfolioCard({ total }: { total: number }) {
-  const [range, setRange] = useState<Range>('1M')
-  const all = useMemo(() => portfolioSeries(total), [total])
-  const data = all.slice(-RANGES[range])
-  const first = data[0].value
-  const change = total - first
+/** Value per stock token, read from the wallet and priced by the Chainlink feed. */
+function HoldingsCard({ total, rows }: { total: number; rows: StockView[] }) {
   return (
     <Card className="ap-span-8 ap-portfolio" kicker="Stock tokens on Base">
       <div className="ap-portfolio-head">
@@ -162,37 +173,48 @@ function PortfolioCard({ total }: { total: number }) {
           <b className="ap-portfolio-value mono">
             <RollingNumber value={total} format={fmt2} />
           </b>
-          <span className={change >= 0 ? 'ap-delta ap-is-up' : 'ap-delta ap-is-down'}>
-            {change >= 0 ? '+' : '−'}
-            {usd(Math.abs(change))} ({pct((change / first) * 100)}) over {range === '1W' ? 'the week' : range === '1M' ? 'the month' : '3 months'}
-          </span>
+          <span className="ap-delta">Priced from Chainlink NAV feeds</span>
         </div>
-        <Segmented
-          size="sm"
-          label="Chart range"
-          value={range}
-          onChange={setRange}
-          options={(Object.keys(RANGES) as Range[]).map((r) => ({ value: r, label: r }))}
-        />
       </div>
-      <AreaChart
-        fill
-        key={range}
-        data={data}
-        height={230}
-        tone="blue"
-        format={fmt2}
-        axisFormat={compactUsd}
-        label={`Portfolio value over ${range}`}
-      />
+      {rows.length ? (
+        <ul className="ap-riskbars ap-riskbars-paper">
+          {rows.map((s) => {
+            const share = (s.held / total) * 100
+            return (
+              <li key={s.sym}>
+                <span className="ap-riskbars-sym">{s.sym}</span>
+                <span className="ap-riskbars-track" role="meter" aria-label={`${s.sym} share of holdings`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share)}>
+                  <span style={{ width: `${share}%` }} />
+                </span>
+                <b className="mono">{usd(s.held, 0)}</b>
+                <span className="ap-riskbars-mult mono">{Math.round(share)}%</span>
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <p className="ap-muted">No stock tokens to show.</p>
+      )}
     </Card>
   )
 }
 
-function Positions({ rows, onProtect }: { rows: Stock[]; onProtect: (sym: string) => void }) {
-  const { state } = useApp()
-  const columns: Column<Stock>[] = [
-    { key: 'stock', header: 'Stock', cell: (s) => (
+function Positions({
+  rows,
+  onProtect,
+  current,
+  autopilot,
+}: {
+  rows: StockView[]
+  onProtect: (sym: string) => void
+  current: Record<string, PolicyView>
+  autopilot: Record<string, AutopilotView>
+}) {
+  const columns: Column<StockView>[] = [
+    {
+      key: 'stock',
+      header: 'Stock',
+      cell: (s) => (
         <StockCell
           sym={s.sym}
           sub={
@@ -211,7 +233,10 @@ function Positions({ rows, onProtect }: { rows: Stock[]; onProtect: (sym: string
       key: 'gaps',
       header: 'Last 8 weekend gaps',
       hide: 'md',
-      cell: (s) => <GapBars values={s.gap} label={`${s.sym} weekend gaps: ${s.gap.map((g) => pct(g)).join(', ')}`} />,
+      cell: (s) => {
+        const g = s.gaps.slice(-8)
+        return g.length ? <GapBars values={g} label={`${s.sym} weekend gaps: ${g.map((x) => pct(x)).join(', ')}`} /> : <span className="ap-muted">No data</span>
+      },
     },
     {
       key: 'risk',
@@ -219,20 +244,20 @@ function Positions({ rows, onProtect }: { rows: Stock[]; onProtect: (sym: string
       hide: 'md',
       cell: (s) => (
         <span className="ap-risk-cell">
-          <b className="mono">{STOCK_RISK[s.sym].score}</b>
-          <small>{STOCK_RISK[s.sym].level}</small>
+          <b className="mono">{s.risk.score}</b>
+          <small>{s.risk.level}</small>
         </span>
       ),
     },
-    { key: 'cover', header: 'Cover', cell: (s) => <CoverTag plan={state.policies[s.sym]?.plan} /> },
+    { key: 'cover', header: 'Cover', cell: (s) => <CoverTag plan={autopilot[s.sym]?.on ? 'autopilot' : current[s.sym] ? 'once' : undefined} /> },
     {
       key: 'prem',
       header: 'Premium',
       align: 'right',
       hide: 'sm',
       cell: (s) => {
-        const p = state.policies[s.sym]
-        return p ? <span className="mono">{usd(quoteFor(s.sym, p))}</span> : <span className="ap-muted">None</span>
+        const p = current[s.sym]
+        return p ? <span className="mono">{usd(p.premium)}</span> : <span className="ap-muted">None</span>
       },
     },
     {
@@ -240,7 +265,7 @@ function Positions({ rows, onProtect }: { rows: Stock[]; onProtect: (sym: string
       header: <span className="sr-only">Action</span>,
       align: 'right',
       cell: (s) => {
-        const p = state.policies[s.sym]
+        const p = current[s.sym]
         return (
           <button
             type="button"

@@ -1,7 +1,9 @@
 import Link from '../../components/Link'
 import { useMarketClock } from '../../components/Countdown'
 import { Mark } from '../../components/Logo'
-import { hms, weekendWindow } from '../../market'
+import { hms } from '../../market'
+import { closureWindow } from '../format'
+import { useApp } from '../state'
 import { IconClock, Tag } from '../ui'
 import { WalletMenu } from './WalletMenu'
 
@@ -25,7 +27,8 @@ export function MarketStatus() {
 }
 
 export function TopBar() {
-  const win = weekendWindow()
+  const { p } = useApp()
+  const win = closureWindow(p?.closure)
   return (
     <header className="ap-top">
       <Link href="/app" className="ap-top-mark" aria-label="bell24 home">
@@ -37,7 +40,7 @@ export function TopBar() {
         <span>
           <span className="ap-mkt-label">{win.active ? 'This closure' : 'Next closure'}</span>
           <b>
-            {win.from} 4:00pm to {win.to} 9:30am ET
+            {win.scheduled ? `${win.from} ${win.fromTime} to ${win.to} ${win.toTime} ET` : 'Scheduling the next closure'}
           </b>
         </span>
       </div>

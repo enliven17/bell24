@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { IconCheck, IconClose, IconInfo } from './icons'
 import { cn } from './util'
 
-export type ToastInput = { title: string; body?: string; tone?: 'ink' | 'blue' | 'orange' }
+export type ToastInput = { title: string; body?: string; tone?: 'ink' | 'blue' | 'orange'; href?: string }
 type ToastItem = ToastInput & { id: number }
 
 const Ctx = createContext<(t: ToastInput) => void>(() => {})
@@ -27,7 +27,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (t: ToastInput) => {
       const id = next.current++
       setItems((all) => [...all.slice(-2), { ...t, id }])
-      timers.current.set(id, window.setTimeout(() => dismiss(id), 4200))
+      timers.current.set(id, window.setTimeout(() => dismiss(id), t.href || t.tone === 'orange' ? 8000 : 4200))
     },
     [dismiss],
   )
@@ -49,6 +49,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div className="ap-toast-text">
               <b>{t.title}</b>
               {t.body && <span>{t.body}</span>}
+              {t.href && (
+                <a href={t.href} target="_blank" rel="noreferrer">
+                  View on Basescan
+                </a>
+              )}
             </div>
             <button type="button" className="ap-icon-btn" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
               <IconClose size={16} />

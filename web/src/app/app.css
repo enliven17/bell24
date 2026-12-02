@@ -631,3 +631,6 @@
     grid-template-columns: 1fr;
   }
 }
+.ap-wallet-actions-col {
+  grid-template-columns: 1fr;
+}

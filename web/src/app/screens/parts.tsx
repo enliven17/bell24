@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
 import { usd } from '../../market'
-import { STOCK_RISK, stock, type Activity, type ActivityKind } from '../data'
-import { useApp } from '../state'
-import { IconCheck, IconClose, IconExit, IconLock, IconRefresh, IconShield, IconVault, StockBadge, Switch, Tag, cn } from '../ui'
+import { useApp, type Activity, type ActivityKind } from '../state'
+import { closureWindow } from '../format'
+import { IconCheck, IconClose, IconExit, IconLock, IconRefresh, IconShield, IconVault, StockBadge, Tag, cn } from '../ui'
 
 const ACT_ICON: Record<ActivityKind, ReactNode> = {
   cover: <IconShield size={18} />,
@@ -40,10 +40,11 @@ export function ActivityList({ items }: { items: Activity[] }) {
 
 /** One row per stock: agent score as a bar, level as a squared tag. */
 export function RiskBars({ syms, tone = 'paper' }: { syms: string[]; tone?: 'paper' | 'orange' }) {
+  const { stock } = useApp()
   return (
     <ul className={cn('ap-riskbars', `ap-riskbars-${tone}`)}>
       {syms.map((sym) => {
-        const r = STOCK_RISK[sym]
+        const r = stock(sym)?.risk ?? { score: 0, mult: 1 }
         return (
           <li key={sym}>
             <span className="ap-riskbars-sym">{sym}</span>
@@ -60,34 +61,43 @@ export function RiskBars({ syms, tone = 'paper' }: { syms: string[]; tone?: 'pap
 }
 
 export function StockCell({ sym, sub }: { sym: string; sub?: ReactNode }) {
-  const s = stock(sym)
+  const { stock } = useApp()
   return (
     <span className="ap-stock-cell">
       <StockBadge sym={sym} size={38} />
       <span>
         <b>{sym}</b>
-        <small>{sub ?? s.name}</small>
+        <small>{sub ?? stock(sym)?.name}</small>
       </span>
     </span>
   )
 }
 
-/** Shown on cover actions while the market is closed: the rule, plus the demo override. */
+/** Shown on cover actions when this closure no longer sells: the rule, and when sales come back. */
 export function SalesClosed({ compact = false }: { compact?: boolean }) {
-  const { state, dispatch } = useApp()
+  const { p } = useApp()
+  const c = p?.closure
+  const win = closureWindow(c)
+  const paused = !!p?.pool.salesPaused
+  const before = !!c && c.phase === 'Open' && Date.now() < c.closesAt
+  const [title, body] = paused
+    ? ['Sales are paused.', 'The pool owner paused new cover. Existing cover still pays.']
+    : before
+      ? ['Sales open shortly.', 'The agent is pricing this closure. Quotes appear in a few minutes.']
+      : c && (c.phase === 'Open' || c.phase === 'Locked')
+        ? [
+            'Sales are closed for this weekend.',
+            `Cover stopped selling at the ${win.fromTime} close, so no one can buy after weekend news has hit. The next closure opens for sale after the ${win.toTime} open settles.`,
+          ]
+        : ['Sales are closed for now.', 'The next closure is being scheduled. Quotes appear as soon as the agent prices it.']
   return (
     <div className={cn('ap-notice', compact && 'ap-notice-compact')}>
       <span className="ap-notice-icon">
         <IconLock size={18} />
       </span>
       <div>
-        <b>Sales are closed until the market opens.</b>
-        {!compact && <p>No one can buy cover after weekend news has already hit. Quotes still update so you can plan.</p>}
-        <div className="ap-notice-switch">
-          <Switch checked={state.salesOverride} onChange={(on) => dispatch({ type: 'override', on })}>
-            Demo: allow sales while closed
-          </Switch>
-        </div>
+        <b>{title}</b>
+        {!compact && <p>{body}</p>}
       </div>
     </div>
   )

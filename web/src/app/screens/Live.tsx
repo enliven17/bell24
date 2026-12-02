@@ -1,78 +1,126 @@
 import { useEffect, useMemo, useState } from 'react'
 import Link from '../../components/Link'
 import RollingNumber from '../../components/RollingNumber'
-import { payout, pct, STOCKS, usd } from '../../market'
-import { stock, weekendPath } from '../data'
-import { useApp, type Policy } from '../state'
+import { pct, usd } from '../../market'
+import type { PolicyView } from '../../chain/protocol'
+import { payoutUsd } from '../../chain/tiers'
+import { closureWindow, nyClock, nyDay } from '../format'
+import { useApp, type StockView } from '../state'
 import { AreaChart, Card, StatRow, cn, Empty, IconPulse, IconShield, Meter, PageHeader, Stat, Tag } from '../ui'
 import { StockCell } from './parts'
 
-// ponytail: a random walk stands in for weekend token trades until the Chainlink 24/7 feed is wired.
-const STEP_MIN = 20 // demo minutes per point
-const START_POINTS = 60 // Fri 4:00pm + 20h = Sat 12:00pm
-const END_POINTS = Math.round((65.5 * 60) / STEP_MIN) // Mon 9:30am
-const START_MOVES: Record<string, number> = { NVDAc: -6.8, AAPLc: -2.4, GOOGLc: 1.2, METAc: -3.1 }
-const DAYS = ['Fri', 'Sat', 'Sun', 'Mon']
-const two = (n: number) => String(n).padStart(2, '0')
+type Sample = { t: number; price: number }
+const POLL_MS = 60_000 // GeckoTerminal's free tier allows 30 calls a minute; one a minute is plenty
+const KEEP = 600
+const STORE = 'bell24:weekend'
+const GECKO = 'https://api.geckoterminal.com/api/v2/simple/networks/base/token_price/'
 
-/** Point index to a New York wall-clock label, counting from Friday's 4:00pm close. */
-function stamp(i: number) {
-  const mins = 16 * 60 + i * STEP_MIN
-  const day = DAYS[Math.min(Math.floor(mins / 1440), 3)]
-  const m = mins % 1440
-  return `${day} ${Math.floor(m / 60)}:${two(m % 60)}`
+/** Live prices of the real tokens on Base mainnet, which trade all weekend while the Chainlink feed stays frozen. */
+async function fetchWeekendPrices(tokens: string[]): Promise<Record<string, number>> {
+  const r = await fetch(GECKO + tokens.join(','), { headers: { accept: 'application/json' } })
+  if (!r.ok) throw new Error(`GeckoTerminal ${r.status}`)
+  const j = (await r.json()) as { data?: { attributes?: { token_prices?: Record<string, string | null> } } }
+  const raw = j.data?.attributes?.token_prices ?? {}
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const n = Number(v)
+    if (v && n > 0) out[k.toLowerCase()] = n
+  }
+  return out
 }
 
-function useWeekendFeed() {
-  const [paths, setPaths] = useState<Record<string, number[]>>(() =>
-    Object.fromEntries(STOCKS.map((s, i) => [s.sym, weekendPath(11 + i * 7, START_MOVES[s.sym] ?? 0, START_POINTS)])),
-  )
-  const count = paths[STOCKS[0].sym].length
-  const done = count >= END_POINTS
+function load(): Record<string, Sample[]> {
+  try {
+    return JSON.parse(sessionStorage.getItem(STORE) ?? '{}') as Record<string, Sample[]>
+  } catch {
+    return {}
+  }
+}
+
+/** Samples per symbol, kept for the tab's session so the chart grows while the page stays open. */
+function useWeekendFeed(stocks: StockView[]) {
+  const [samples, setSamples] = useState<Record<string, Sample[]>>(load)
+  const [error, setError] = useState(false)
+  const key = stocks.map((s) => s.mainnetToken).join(',')
+
   useEffect(() => {
-    if (done) return
-    const id = window.setInterval(
-      () =>
-        setPaths((all) =>
-          Object.fromEntries(
-            Object.entries(all).map(([k, v]) => {
-              const last = v[v.length - 1]
-              return [k, [...v, Math.max(-24, Math.min(8, last + (Math.random() - 0.52) * 0.7))]]
-            }),
-          ),
-        ),
-      1800,
-    )
-    return () => window.clearInterval(id)
-  }, [done])
-  return { paths, count, done }
+    if (!key) return
+    let live = true
+    const pull = async () => {
+      try {
+        const prices = await fetchWeekendPrices(key.split(','))
+        if (!live) return
+        setError(false)
+        const t = Date.now()
+        setSamples((prev) => {
+          const next: Record<string, Sample[]> = { ...prev }
+          for (const s of stocks) {
+            const price = prices[s.mainnetToken.toLowerCase()]
+            if (price) next[s.sym] = [...(prev[s.sym] ?? []), { t, price }].slice(-KEEP)
+          }
+          sessionStorage.setItem(STORE, JSON.stringify(next))
+          return next
+        })
+      } catch {
+        if (live) setError(true)
+      }
+    }
+    pull()
+    const id = window.setInterval(pull, POLL_MS)
+    return () => {
+      live = false
+      window.clearInterval(id)
+    }
+    // stocks is rebuilt every refetch; the token list is what matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+
+  return { samples, error }
 }
+
+const last = (v: Sample[] | undefined) => v?.[v.length - 1]?.price
 
 export function Live() {
-  const { state } = useApp()
-  const { paths, count, done } = useWeekendFeed()
-  const entries = Object.entries(state.policies)
-  const minsLeft = Math.max(0, (END_POINTS - count) * STEP_MIN + 30)
-  const total = entries.reduce((n, [sym, p]) => n + estimate(p, last(paths[sym])), 0)
-  const covered = entries.reduce((n, [, p]) => n + p.amount, 0)
-  const uncovered = STOCKS.filter((s) => s.held > 0 && !state.policies[s.sym])
+  const { stocks, current, p, address } = useApp()
+  const { samples, error } = useWeekendFeed(stocks)
+  const c = p?.closure
+  const win = closureWindow(c)
+  const entries = Object.values(current)
+
+  // Friday's close is the reference: onchain once the closure locks, the feed's last price before that.
+  const refOf = (s: StockView) => c?.markets[s.sym]?.ref || s.price
+  const nowOf = (s: StockView) => last(samples[s.sym]) ?? s.price
+  const total = entries.reduce((n, x) => {
+    const s = stocks.find((y) => y.sym === x.sym)
+    return s ? n + payoutUsd(x.covered, refOf(s), nowOf(s), x.tier) : n
+  }, 0)
+  const covered = entries.reduce((n, x) => n + x.covered, 0)
+  const uncovered = stocks.filter((s) => s.held > 0 && !current[s.sym])
+  const left = c ? Math.max(0, c.settlesAt - Date.now()) : 0
+  const settled = c?.phase === 'Finalized' || c?.phase === 'Voided'
 
   return (
     <>
       <PageHeader
         title="Live weekend"
         sub="Tokens trade all weekend. The oracle stays frozen at Friday's close until the bell."
-        actions={<Tag tone="ink">Demo replay, {stamp(count - 1)} ET</Tag>}
+        actions={<Tag tone={error ? 'orange' : 'ink'}>{error ? 'Live prices unavailable' : `Base mainnet trades, ${nyClock(Date.now())} ET`}</Tag>}
       />
 
       <StatRow cols={3}>
-        <Stat variant="accent" size="lg" label="If it opened now" value={<RollingNumber value={total} format={(n) => usd(n)} />} sub={`across ${entries.length} covered positions`} />
+        <Stat
+          variant="accent"
+          size="lg"
+          label="If it opened now"
+          value={<RollingNumber value={total} format={(n) => usd(n)} />}
+          sub={`across ${entries.length} covered ${entries.length === 1 ? 'position' : 'positions'}`}
+        />
         <Stat variant="tile" size="lg" label="Covered" value={usd(covered, 0)} sub="Against the frozen Friday close" />
         <Stat
           variant="tile"
           size="lg"
-          label={done ? 'Settling' : 'Settles in'}
-          value={done ? 'Mon 10:00' : `${Math.floor(minsLeft / 60)}h ${two(minsLeft % 60)}m`}
+          label={settled ? 'Settled' : left ? 'Settles in' : 'Settling'}
+          value={!win.scheduled ? 'Not scheduled' : left ? `${Math.floor(left / 3_600_000)}h ${String(Math.floor((left % 3_600_000) / 60_000)).padStart(2, '0')}m` : nyDay(c!.settlesAt)}
           sub="Chainlink price 30 minutes after the open"
         />
       </StatRow>
@@ -81,7 +129,7 @@ export function Live() {
         <Card>
           <Empty
             icon={<IconPulse size={28} />}
-            title="No cover this closure"
+            title={address ? 'No cover this closure' : 'Connect to see your cover'}
             body="Turn on cover before the bell and you can watch the payout move here all weekend."
             action={
               <Link className="ap-ui-btn ap-ui-btn-orange" href="/app/cover">
@@ -92,9 +140,10 @@ export function Live() {
         </Card>
       ) : (
         <div className="ap-live-grid">
-          {entries.map(([sym, p]) => (
-            <PolicyCard key={sym} sym={sym} policy={p} path={paths[sym]} />
-          ))}
+          {entries.map((x) => {
+            const s = stocks.find((y) => y.sym === x.sym)
+            return s ? <PolicyCard key={x.id} s={s} policy={x} close={refOf(s)} path={samples[s.sym] ?? []} /> : null
+          })}
         </div>
       )}
 
@@ -102,8 +151,9 @@ export function Live() {
         <Card title="Open to the gap" kicker="Not covered this closure">
           <ul className="ap-open-list">
             {uncovered.map((s) => {
-              const move = last(paths[s.sym])
-              const would = payout(Math.min(1000, s.held), -move / 100, 0.05, 0.15)
+              const ref = refOf(s)
+              const move = (nowOf(s) / ref - 1) * 100
+              const would = payoutUsd(Math.min(1000, s.held), ref, nowOf(s), 4)
               return (
                 <li key={s.sym}>
                   <StockCell sym={s.sym} sub={`${usd(s.held, 0)} held, trading ${pct(move)}`} />
@@ -125,35 +175,27 @@ export function Live() {
   )
 }
 
-const last = (v: number[]) => v[v.length - 1]
-const estimate = (p: Policy, move: number) => payout(p.amount, -move / 100, p.deductible, p.limit)
-
-function PolicyCard({ sym, policy: p, path }: { sym: string; policy: Policy; path: number[] }) {
-  const s = stock(sym)
-  const close = s.price
-  const move = last(path)
-  const now = close * (1 + move / 100)
-  const est = estimate(p, move)
+function PolicyCard({ s, policy: p, close, path }: { s: StockView; policy: PolicyView; close: number; path: Sample[] }) {
+  const now = last(path) ?? s.price
+  const move = (now / close - 1) * 100
+  const est = payoutUsd(p.covered, close, now, p.tier)
   const drop = Math.max(-move, 0)
-  const data = useMemo(() => path.map((m, i) => ({ label: stamp(i), value: close * (1 + m / 100) })), [path, close])
+  const data = useMemo(() => {
+    const pts = path.map((x) => ({ label: `${nyDay(x.t)} ${nyClock(x.t)}`, value: x.price }))
+    return pts.length > 1 ? pts : [{ label: 'Friday close', value: close }, ...pts]
+  }, [path, close])
   const lo = Math.min(...data.map((d) => d.value), close * (1 - p.limit) * 0.99)
   const hi = Math.max(...data.map((d) => d.value), close * 1.02)
 
   return (
     <Card as="article" className={cn('ap-policy', est > 0 && 'ap-is-paying')}>
       <header className="ap-policy-head">
-        <StockCell sym={sym} sub={`${usd(p.amount, 0)} covered, ${p.deductible * 100}% to ${p.limit * 100}%`} />
+        <StockCell sym={s.sym} sub={`${usd(p.covered, 0)} covered, ${p.deductible * 100}% to ${p.limit * 100}%`} />
         <Tag tone={est > 0 ? 'orange' : 'blue'}>{est > 0 ? 'Paying now' : 'Cover active'}</Tag>
       </header>
       <div className="ap-policy-stats">
         <Stat size="sm" label="Friday close" value={usd(close)} sub="Oracle, frozen" tone="muted" />
-        <Stat
-          size="sm"
-          label="Weekend trading"
-          value={<RollingNumber value={now} format={(n) => usd(n)} />}
-          sub={pct(move)}
-          tone={move < 0 ? 'down' : 'up'}
-        />
+        <Stat size="sm" label="Weekend trading" value={<RollingNumber value={now} format={(n) => usd(n)} />} sub={pct(move)} tone={move < 0 ? 'down' : 'up'} />
         <Stat size="sm" label="If it opened now" value={<RollingNumber value={est} format={(n) => usd(n)} />} className="ap-policy-pay" />
       </div>
       <AreaChart
@@ -168,7 +210,7 @@ function PolicyCard({ sym, policy: p, path }: { sym: string; policy: Policy; pat
           { value: close, label: 'Friday close', tone: 'ink' },
           { value: close * (1 - p.deductible), label: `Pays below −${p.deductible * 100}%`, tone: 'orange' },
         ]}
-        label={`${sym} weekend trading against the frozen Friday close`}
+        label={`${s.sym} weekend trading against the frozen Friday close`}
         tooltip={(d) => (
           <>
             <span>{d.label} ET</span>
@@ -178,7 +220,7 @@ function PolicyCard({ sym, policy: p, path }: { sym: string; policy: Policy; pat
         )}
       />
       <Meter
-        label={`${sym} drop against the covered band`}
+        label={`${s.sym} drop against the covered band`}
         value={drop}
         max={p.limit * 100 * 1.2}
         tone={est > 0 ? 'orange' : 'ink'}
