@@ -3,9 +3,10 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { z } from 'zod'
-import { dailyBars, earningsInClosure } from './data.mjs'
+import { checkAgainstFeed, dailyBars, earningsInClosure } from './data.mjs'
+import { feedHistory } from './chain.mjs'
 import { INDEX, INDEX_WEEKENDS, MIN_WEEKENDS, drivers, level, marketFloor, priceMarket, stressSeries, templateNote, weekendGaps } from './pricing.mjs'
-import { log } from './config.mjs'
+import { log, mainnetClient } from './config.mjs'
 
 export const AGENT_MODEL = 'claude-opus-5-5'
 
@@ -69,12 +70,20 @@ export async function runAgent(markets, { closureId, closeDay, openDay, writeNot
   for (const m of markets) {
     if (unavailable[m.symbol]) continue
     try {
-      const bars = await dailyBars(m.ticker)
+      let bars = await dailyBars(m.ticker)
+      // Yahoo's prints are checked against the feed the contract settles on; a bad one is replaced, not priced.
+      try {
+        const checked = checkAgainstFeed(bars, await feedHistory(mainnetClient, m.feed, Date.now() - 400 * 86_400_000))
+        bars = checked.bars
+        for (const f of checked.fixed) log(`agent: ${m.ticker} ${f.day} ${f.field} ${f.yahoo} replaced by the feed's ${f.feed}`)
+      } catch (e) {
+        log(`agent: could not check ${m.ticker} against its feed, pricing on Yahoo alone: ${e.message}`)
+      }
       const gaps = weekendGaps(bars)
       if (gaps.length < MIN_WEEKENDS) throw new Error(`only ${gaps.length} weekends of history`)
       const stress = stressSeries(bars).at(-1)
       if (!stress || !Number.isFinite(stress.ratio)) throw new Error('not enough daily bars to measure stress')
-      const p = priceMarket({ gaps, earnings: earnings[m.ticker] ?? null, floor, stress: stress.ratio })
+      const p = priceMarket({ gaps, earnings: earnings[m.ticker] ?? null, floor, stress: stress.ratio, dailyVol: stress.vol })
       priced[m.symbol] = { ...p, drivers: drivers(p, earnings[m.ticker]) }
     } catch (e) {
       log(`agent: no checked history for ${m.ticker}: ${e.message}`)

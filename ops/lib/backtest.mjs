@@ -2,7 +2,7 @@
 // weekends before it, by the live model (pricing.mjs), the model before calibration, and a plain burn analysis, then
 // charged and paid as the contract does. Pure functions, tested in test/backtest.test.mjs; backtest.mjs fetches the
 // data and prints.
-import { LOAD, MIN_WEEKENDS, MIX, PREVIOUS_MIX, SIGMA_FLOOR, TARGET_PROFIT, TIERS, clampRate, dropDensity, dropProb, expectedPayout, marketFloor, priceMarket, stressSeries } from './pricing.mjs'
+import { LOAD, MIN_WEEKENDS, MIX, PREVIOUS_MIX, Phi, SETTLE_NOISE, SIGMA_FLOOR, TARGET_PROFIT, TIERS, clampRate, dropDensity, dropProb, expectedPayout, marketFloor, priceMarket, stressSeries, tierRates } from './pricing.mjs'
 
 export const MAX_CLOSURE_DAYS = 5 // the contract refuses a closure longer than this (scheduleClosure)
 export const BURN_WINDOW = 260 // the burn baseline averages the last five years of closures
@@ -13,14 +13,36 @@ export const TARGET_LOSS_RATIO = 1 - TARGET_PROFIT // what a correct price pays 
  * ignores how volatile the stock looks on Friday; `load` overrides the markup.
  */
 export const PRICERS = {
-  model: { mix: MIX, marketFloor: true, stress: true },
-  previous: { mix: PREVIOUS_MIX, marketFloor: false, stress: false, load: 1.6 },
+  model: { mix: MIX, marketFloor: true, stress: true, settle: true },
+  previous: { mix: PREVIOUS_MIX, marketFloor: false, stress: false, settle: false, load: 1.6 },
 }
 
 /** The contract's payout per unit covered (Bell24.payoutRatioWad) for a gap of `gap` (Monday open / Friday close - 1). */
 export function payout(gap, { deductible, limit }) {
   const drop = -gap
   return drop <= deductible ? 0 : Math.min(drop, limit) - deductible
+}
+
+/**
+ * What one closure pays per unit covered when the settlement price is the open gap plus an independent normal move of
+ * size `s` (the open to 10:00 move, SETTLE_NOISE times the daily volatility): the expectation over that move, on a
+ * fixed grid so the backtest stays deterministic. `s` 0 is the plain payout.
+ */
+const GRID = Array.from({ length: 121 }, (_, i) => -6 + i * 0.1)
+const WEIGHTS = (() => {
+  const w = GRID.map((x) => Math.exp(-0.5 * x * x))
+  const sum = w.reduce((a, b) => a + b, 0)
+  return w.map((x) => x / sum)
+})()
+export function settledPayout(gap, tier, s) {
+  if (!s) return payout(gap, tier)
+  return GRID.reduce((n, x, i) => n + WEIGHTS[i] * payout((1 + gap) * (1 + s * x) - 1, tier), 0)
+}
+
+/** The chance a closure pays at all (the settled drop passes the deductible), with the same settlement move. */
+export function settledHit(gap, { deductible }, s) {
+  if (!s) return gap < -deductible ? 1 : 0
+  return Phi((-deductible - gap) / ((1 + gap) * s))
 }
 
 /**
@@ -64,6 +86,31 @@ export function tuneLoad(rows, demand, { pricer = 'model', mix = MIX, target = T
   return +((lo + hi) / 2).toFixed(3)
 }
 
+/**
+ * Walk-forward markup: each of the last `years` years (counted back from `now`) is priced with the markup tuned, by
+ * the weakest-stock rule, on the `train` years before it only. Profit on these rows is out of sample. Returns the rows
+ * per stock, priced under 'wf', and the markup used each year.
+ */
+export function walkForward(all, demand, { now = Date.now(), years = 10, train = 10 } = {}) {
+  const Y = 365.25 * 86_400_000
+  const rows = Object.fromEntries(Object.keys(all).map((s) => [s, []]))
+  const loads = []
+  for (let i = years - 1; i >= 0; i--) {
+    const from = now - (i + 1) * Y
+    const to = now - i * Y
+    const fits = Object.values(all)
+      .map((rs) => rs.filter((r) => r.t >= from - train * Y && r.t < from))
+      .filter((rs) => rs.length >= 52)
+      .map((rs) => tuneLoad(rs, demand))
+    const load = Math.max(...fits)
+    loads.push({ from, load })
+    for (const [s, rs] of Object.entries(all)) {
+      for (const r of rs) if (r.t >= from && r.t < to) rows[s].push({ ...r, wf: { rates: tierRates(r.model.sigma, MIX, load) } })
+    }
+  }
+  return { rows, loads }
+}
+
 /** Underwriters' profit ratio, (premiums - payouts) / premiums, for a pricer, tiers and demand. */
 export function profit(rows, pricer, demand = DEMAND['every weekend'], tiers = [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
   let premiums = 0
@@ -99,13 +146,23 @@ export function replay(gaps, { indexGaps = [], pricers = PRICERS, bars = [] } = 
     if (g.days > MAX_CLOSURE_DAYS) continue
     const past = gaps.slice(0, i)
     const floor = marketFloor(indexGaps.slice(0, j))
-    const row = { t: g.t, gap: g.gap, pay: TIERS.map((t) => payout(g.gap, t)), burn: { rates: burnRates(past) }, stress: b ? stress[b - 1] : null }
+    const st = b ? stress[b - 1] : null
+    const s = SETTLE_NOISE * (st?.vol ?? 0) // the open to 10:00 move, at Friday's daily volatility
+    const row = {
+      t: g.t,
+      gap: g.gap,
+      pay: TIERS.map((t) => settledPayout(g.gap, t, s)),
+      hit: TIERS.map((t) => settledHit(g.gap, t, s)),
+      burn: { rates: burnRates(past) },
+      stress: st,
+    }
     for (const [name, p] of Object.entries(pricers)) {
       const m = priceMarket({
         gaps: past,
         earnings: null,
         floor: p.marketFloor ? floor * (p.floorScale ?? 1) : SIGMA_FLOOR,
         stress: p.stress ? (row.stress?.ratio ?? 1) : 1,
+        dailyVol: p.settle ? (row.stress?.vol ?? 0) : 0,
         mix: p.mix,
         load: p.load ?? LOAD,
       })
@@ -164,7 +221,7 @@ export function tierStats(rows, pricer) {
  */
 export function triggerStats(rows, pricer = 'model') {
   return [0, 3, 6].map((k) => {
-    const hits = rows.filter((r) => r.pay[k] > 0).length
+    const hits = rows.reduce((n, r) => n + (r.hit ? r.hit[k] : r.pay[k] > 0 ? 1 : 0), 0)
     const expected = rows.reduce((n, r) => n + r[pricer].prob[k], 0)
     const variance = rows.reduce((n, r) => n + r[pricer].prob[k] * (1 - r[pricer].prob[k]), 0)
     return { deductible: TIERS[k].deductible, hits, expected, z: variance ? (hits - expected) / Math.sqrt(variance) : 0 }

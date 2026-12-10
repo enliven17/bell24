@@ -8,7 +8,7 @@
 import { writeFileSync } from 'node:fs'
 import { MARKETS } from './lib/config.mjs'
 import { historyBars } from './lib/data.mjs'
-import { DEMAND, TARGET_LOSS_RATIO, fitMix, tuneLoad, floorStats, pool, profit, replay, standardizedDrops, tierStats, triggerStats, yearly } from './lib/backtest.mjs'
+import { DEMAND, TARGET_LOSS_RATIO, fitMix, tuneLoad, walkForward, floorStats, pool, profit, replay, standardizedDrops, tierStats, triggerStats, yearly } from './lib/backtest.mjs'
 import { INDEX, INDEX_FLOOR_MULT, MIX, REFERENCE_TIER, TIERS, weekendGaps } from './lib/pricing.mjs'
 
 const FROM = Date.UTC(2000, 0, 1)
@@ -30,8 +30,7 @@ for (const m of MARKETS) {
   const gaps = weekendGaps(bars)
   gapsOf[m.ticker] = gaps
   all[m.ticker] = replay(gaps, { indexGaps, bars })
-  const zero = gaps.filter((g) => g.gap === 0).length
-  console.log(`${m.ticker}: ${all[m.ticker].length} closures from ${day(all[m.ticker][0].t)}, ${pct(zero / gaps.length, 1)} of gaps exactly 0 (stale opens)`)
+  console.log(`${m.ticker}: ${all[m.ticker].length} closures from ${day(all[m.ticker][0].t)}`)
 }
 const part = (pred) => Object.fromEntries(Object.entries(all).map(([s, rows]) => [s, rows.filter(pred)]))
 const PERIODS = [
@@ -79,16 +78,21 @@ if (process.argv.includes('--tune-load')) {
     console.log(`  ${name.padEnd(20)} ${each.map(([s, l]) => `${s} ${l.toFixed(2)}`).join('  ')}   all: ${need.toFixed(2)}${name === TUNE_DEMAND ? '   <- LOAD in pricing.mjs' : ''}`)
   }
 }
-console.log(`\nPROFIT RATIO by who buys: (premiums - payouts) / premiums, all tiers. Target ${pct(1 - TARGET_LOSS_RATIO)}; below 0 loses money.`)
-console.log(`${''.padEnd(20)}${Object.keys(all).flatMap((s) => YEARS.map((y) => pad(`${s} ${y}y`, 10))).join('')}${YEARS.map((y) => pad(`ALL ${y}y`, 9)).join('')}`)
-for (const [name, demand] of Object.entries(DEMAND)) {
-  const cells = Object.values(all).flatMap((rows) => YEARS.map((y) => pad(pct(profit(rows.filter((r) => r.t >= NOW - y * 365.25 * 86_400_000), 'model', demand)), 10)))
-  const pooled = YEARS.map((y) => {
-    const rows = Object.values(all).flat().filter((r) => r.t >= NOW - y * 365.25 * 86_400_000)
-    return pad(pct(profit(rows, 'model', demand)), 9)
-  })
-  console.log(`${name.padEnd(20)}${cells.join('')}${pooled.join('')}`)
+function profitTable(byStock, pricer, title) {
+  console.log(`\n${title}`)
+  console.log(`${''.padEnd(20)}${Object.keys(byStock).flatMap((s) => YEARS.map((y) => pad(`${s} ${y}y`, 10))).join('')}${YEARS.map((y) => pad(`ALL ${y}y`, 9)).join('')}`)
+  const since = (rows, y) => rows.filter((r) => r.t >= NOW - y * 365.25 * 86_400_000)
+  for (const [name, demand] of Object.entries(DEMAND)) {
+    const cells = Object.values(byStock).flatMap((rows) => YEARS.map((y) => pad(pct(profit(since(rows, y), pricer, demand)), 10)))
+    const pooled = YEARS.map((y) => pad(pct(profit(since(Object.values(byStock).flat(), y), pricer, demand)), 9))
+    console.log(`${name.padEnd(20)}${cells.join('')}${pooled.join('')}`)
+  }
 }
+const target = `Target ${pct(1 - TARGET_LOSS_RATIO)}; below 0 loses money.`
+profitTable(all, 'model', `PROFIT RATIO by who buys, at today's markup (tuned on these same ten years). (premiums - payouts) / premiums, all tiers. ${target}`)
+const wf = walkForward(all, DEMAND[TUNE_DEMAND], { now: NOW })
+profitTable(wf.rows, 'wf', `PROFIT RATIO, WALK-FORWARD: each year priced with the markup tuned on the ten years before it only. Out of sample. ${target}`)
+console.log(`  markup used, oldest year first: ${wf.loads.map((l) => l.load.toFixed(2)).join(' ')}`)
 
 for (const [name, byStock] of PERIODS) {
   console.log(`\n=== ${name} ===`)
@@ -103,7 +107,7 @@ for (const [name, byStock] of PERIODS) {
     for (const [sym, rows] of Object.entries(byStock)) {
       if (!rows.length) continue
       const t = triggerStats(rows, p)
-      console.log(`${`${sym} ${p}`.padEnd(16)}${t.map((x) => `>${x.deductible * 100}%: ${pad(x.hits, 3)} vs ${pad(x.expected.toFixed(1), 5)} (z ${x.z >= 0 ? '+' : ''}${x.z.toFixed(1)})`).join('   ')}`)
+      console.log(`${`${sym} ${p}`.padEnd(16)}${t.map((x) => `>${x.deductible * 100}%: ${pad(x.hits.toFixed(1), 5)} vs ${pad(x.expected.toFixed(1), 5)} (z ${x.z >= 0 ? '+' : ''}${x.z.toFixed(1)})`).join('   ')}`)
     }
   }
 }

@@ -1,7 +1,9 @@
 // Public data the pricing agent reads. No keys needed.
 const UA = { 'User-Agent': 'Mozilla/5.0 (bell24 pricing agent)', Accept: 'application/json' }
 
-async function getJson(url) {
+import { EARLY_CLOSE, nyDate, nyTime } from './time.mjs'
+
+export async function getJson(url) {
   const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(20_000) })
   if (!res.ok) throw new Error(`${res.status} from ${new URL(url).host}`)
   return res.json()
@@ -42,6 +44,52 @@ export function checkBars(ticker, bars, nowMs) {
   const last = bars[bars.length - 1].t
   if (nowMs - last > 7 * DAY) throw new Error(`${ticker}: latest bar is ${Math.floor((nowMs - last) / DAY)} days old`)
   for (let i = 1; i < bars.length; i++) if (bars[i].t <= bars[i - 1].t) throw new Error(`${ticker}: bars out of order`)
+}
+
+/**
+ * How far Yahoo may sit from the Chainlink feed before its price counts as a bad print. Measured Aug to Dec 2026 on
+ * all four stocks: the close and the feed at 16:00 were never more than 0.8% apart; the open and the feed at 9:35
+ * never more than 4.6% (the first minutes trade fast). Past these limits the feed is right: it is what the contract
+ * settles on.
+ */
+export const FEED_CHECK = { close: 0.02, open: 0.1 }
+
+/**
+ * Check daily bars against the stock's Chainlink feed history (`rounds`, [{ t, p }] oldest first) and replace any
+ * close or open that is off by more than FEED_CHECK with the feed's price at that time. One bad print would otherwise
+ * read as a huge move: weeks of overpriced cover from the 20-day stress, a year of it from the weekend gaps. Days the
+ * feed does not cover, or where its last update is too old to compare, are left alone.
+ */
+export function checkAgainstFeed(bars, rounds) {
+  const fixed = []
+  if (!rounds.length) return { bars, fixed }
+  const liveAt = (t, maxAge) => {
+    let lo = 0
+    let hi = rounds.length - 1
+    if (rounds[0].t > t) return null
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (rounds[mid].t <= t) lo = mid
+      else hi = mid - 1
+    }
+    return t - rounds[lo].t <= maxAge ? rounds[lo].p : null
+  }
+  const out = bars.map((b) => {
+    const day = nyDate(b.t)
+    const c = { ...b }
+    const close = liveAt(nyTime(day, EARLY_CLOSE.has(day) ? 13 : 16, 0), 6 * 3_600_000)
+    if (close && Math.abs(b.close / close - 1) > FEED_CHECK.close) {
+      fixed.push({ day, field: 'close', yahoo: b.close, feed: close })
+      c.close = close
+    }
+    const open = liveAt(nyTime(day, 9, 35), 3_600_000)
+    if (open && Math.abs(b.open / open - 1) > FEED_CHECK.open) {
+      fixed.push({ day, field: 'open', yahoo: b.open, feed: open })
+      c.open = open
+    }
+    return c
+  })
+  return { bars: out, fixed }
 }
 
 const WHEN = {

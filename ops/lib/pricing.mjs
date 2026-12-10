@@ -13,7 +13,7 @@ export const TARGET_PROFIT = 0.375
  * the weakest stock, not the pooled average: a pooled markup lets calm stocks hide one that loses money. About 1
  * because pricing on the stressed volatility (see STRESS) already carries the margin.
  */
-export const LOAD = 1.0
+export const LOAD = 1.25
 export const EVENT_SIGMA = 1.8 // earnings inside the closure scale the gap volatility by this much
 export const MIN_RATE_PPM = 100 // the contract's bounds on a tier's rate
 export const MAX_RATE_PPM = 50_000
@@ -47,6 +47,9 @@ export function weekendGaps(bars) {
     const a = bars[i - 1]
     const b = bars[i]
     if (!(a.close > 0 && b.open > 0)) continue
+    // An open exactly at the last close is usually a stale print in the data, not a flat weekend (1-2% of weekends
+    // since 2000). Treat it as missing: dropping it raises the volatility estimate slightly and never adds a payout.
+    if (b.open === a.close) continue
     const days = (b.t - a.t) / 86_400_000
     if (days >= 2.5) out.push({ t: b.t, gap: b.open / a.close - 1, days })
   }
@@ -145,6 +148,14 @@ export const marketFloor = (indexGaps) => Math.max(INDEX_FLOOR_MULT * downsideSi
  * must too, or cover sells cheapest exactly when the big Monday drops cluster.
  */
 export const STRESS = { days: 20, year: 252 }
+
+/**
+ * The contract settles on the feed's price at 10:00 ET Monday, not the 9:30 open the gap history measures. Over the
+ * feeds' first four months (Aug to Dec 2026, 354 days, all four stocks) the 10:00 price sat a random distance from
+ * the open, with a standard deviation of 0.52 times the stock's 20-day daily volatility (0.56 on Mondays), and no
+ * bias. That extra move is priced in as independent noise of this size.
+ */
+export const SETTLE_NOISE = 0.56
 export function stressSeries(bars, n = STRESS.days, year = STRESS.year) {
   const vol = bars.map((_, i) => {
     if (i < n) return null
@@ -156,20 +167,22 @@ export function stressSeries(bars, n = STRESS.days, year = STRESS.year) {
   return vol.map((v, i) => {
     if (v === null || i < n + year) return null
     const past = vol.slice(i - year, i).sort((a, b) => a - b)
-    return { ratio: v / past[Math.floor(year / 2)], rank: past.filter((x) => x < v).length / year }
+    return { ratio: v / past[Math.floor(year / 2)], rank: past.filter((x) => x < v).length / year, vol: v }
   })
 }
 
 /**
  * Price one stock for the coming closure. `floor` is the market floor (marketFloor); `stress` the stock's stress ratio
- * at the latest close (stressSeries). A stock swinging twice its usual amount is priced at twice the weekend volatility,
- * never less than usual.
+ * and `dailyVol` its 20-day daily volatility at the latest close (stressSeries). A stock swinging twice its usual amount
+ * is priced at twice the weekend volatility, never less than usual; the move from the open to the 10:00 settlement
+ * price (SETTLE_NOISE) is added on top.
  */
-export function priceMarket({ gaps, earnings, floor = SIGMA_FLOOR, stress = 1, mix = MIX, load = LOAD }) {
+export function priceMarket({ gaps, earnings, floor = SIGMA_FLOOR, stress = 1, dailyVol = 0, mix = MIX, load = LOAD }) {
   const recent = gaps.slice(-52).map((g) => g.gap)
   const own = downsideSigma(gaps, 52)
   const sigmaHist = Math.max(own, floor)
-  const sigma = sigmaHist * Math.max(1, stress) * (earnings ? EVENT_SIGMA : 1)
+  const gapSigma = sigmaHist * Math.max(1, stress) * (earnings ? EVENT_SIGMA : 1)
+  const sigma = Math.hypot(gapSigma, SETTLE_NOISE * dailyVol)
   const rates = tierRates(sigma, mix, load)
   const rate = rates[REFERENCE_TIER]
   const s = score(sigma)

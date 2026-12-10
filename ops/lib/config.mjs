@@ -76,6 +76,7 @@ const ROUND = [{ type: 'uint80' }, { type: 'int256' }, { type: 'uint256' }, { ty
 export const FEED_ABI = [
   { type: 'function', name: 'latestRoundData', stateMutability: 'view', inputs: [], outputs: ROUND },
   { type: 'function', name: 'getRoundData', stateMutability: 'view', inputs: [{ type: 'uint80' }], outputs: ROUND },
+  { type: 'function', name: 'decimals', stateMutability: 'view', inputs: [], outputs: [{ type: 'uint8' }] },
 ]
 
 export const log = (...a) => console.log(new Date().toISOString(), ...a)

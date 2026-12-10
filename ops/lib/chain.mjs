@@ -111,6 +111,34 @@ export async function mainnetPriceAt(feed, atMs) {
   return answer
 }
 
+/**
+ * Every round of a Chainlink feed since `fromMs` (or since its current phase began), as [{ t, p }] oldest first, with
+ * p in the feed's units. Reads 400 rounds per multicall: a year of a 24/5 feed is a handful of calls.
+ */
+export async function feedHistory(client, feed, fromMs) {
+  const [latest] = await client.readContract({ address: feed, abi: FEED_ABI, functionName: 'latestRoundData' })
+  const decimals = await client.readContract({ address: feed, abi: FEED_ABI, functionName: 'decimals' })
+  let start
+  try {
+    start = await roundAt(client, feed, fromMs)
+  } catch {
+    start = ((latest >> 64n) << 64n) + 1n // the feed is younger than fromMs
+  }
+  const out = []
+  for (let id = start; id <= latest; id += 400n) {
+    const ids = []
+    for (let k = id; k < id + 400n && k <= latest; k++) ids.push(k)
+    const res = await client.multicall({
+      contracts: ids.map((k) => ({ address: feed, abi: FEED_ABI, functionName: 'getRoundData', args: [k] })),
+      allowFailure: true,
+    })
+    for (const r of res) {
+      if (r.status === 'success' && r.result[3] > 0n && r.result[1] > 0n) out.push({ t: Number(r.result[3]) * 1000, p: Number(r.result[1]) / 10 ** Number(decimals) })
+    }
+  }
+  return out.sort((a, b) => a.t - b.t)
+}
+
 /** Settle every still-active policy of a closure, 100 at a time. */
 export async function settleAll(w, b, closureId) {
   const ids = await b.read('policiesIn', [closureId])

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { DEMAND, burnRates, fitMix, payout, pool, profit, replay, tierStats, triggerStats, tuneLoad } from '../lib/backtest.mjs'
+import { DEMAND, burnRates, fitMix, payout, pool, profit, replay, settledHit, settledPayout, tierStats, triggerStats, tuneLoad, walkForward } from '../lib/backtest.mjs'
 import { INDEX_FLOOR_MULT, TIERS } from '../lib/pricing.mjs'
 
 const T515 = TIERS[4]
@@ -120,4 +120,66 @@ test('pricing rises with stress, never falls below the calm price', async () => 
   const hot = priceMarket({ gaps, earnings: null, floor: 0.01, stress: 2 })
   assert.ok(Math.abs(hot.sigma - 2 * calm.sigma) < 1e-3)
   assert.ok(hot.rates[4] > calm.rates[4])
+})
+
+test('settling at 10:00 instead of the open adds payouts around the deductible, and none without the move', () => {
+  const tier = { deductible: 0.05, limit: 0.15 }
+  for (const g of [0.01, -0.04, -0.09, -0.2]) assert.equal(settledPayout(g, tier, 0), payout(g, tier))
+  assert.ok(settledPayout(-0.04, tier, 0.01) > 0) // a -4% open can settle past -5%
+  assert.ok(settledPayout(-0.09, tier, 0.01) > 0.039 && settledPayout(-0.09, tier, 0.01) < 0.041) // mid-band: same on average
+  assert.ok(Math.abs(settledHit(-0.05, tier, 0.01) - 0.5) < 0.02) // right at the deductible: a coin flip
+  assert.equal(settledHit(-0.06, tier, 0), 1)
+})
+
+test('walk-forward prices each year only with markups tuned on earlier years', () => {
+  const Y = 365.25 * 86_400_000
+  const now = 30 * Y
+  // Calm for 20 years, then a year that pays a lot: the markup for that year must not know about it.
+  const rows = Array.from({ length: 30 * 52 }, (_, i) => {
+    const t = (i / 52) * Y
+    const bad = t >= 29 * Y && i % 10 === 0
+    return { t, pay: Array(9).fill(bad ? 0.05 : i % 40 === 0 ? 0.01 : 0), model: { sigma: 0.02, rates: Array(9).fill(500) } }
+  })
+  const before = walkForward({ X: rows }, DEMAND['every weekend'], { now, years: 2 })
+  const after = walkForward({ X: rows.map((r) => (r.t >= 29 * Y ? { ...r, pay: Array(9).fill(0.2) } : r)) }, DEMAND['every weekend'], { now, years: 2 })
+  assert.deepEqual(after.loads, before.loads)
+  assert.equal(before.rows.X.length, 2 * 52)
+})
+
+test('the move to 10:00 widens the price; stale flat opens are not weekends', async () => {
+  const { priceMarket, weekendGaps } = await import('../lib/pricing.mjs')
+  const gaps = Array.from({ length: 60 }, (_, i) => ({ t: i, gap: i % 7 ? 0.004 : -0.03, days: 3 }))
+  const a = priceMarket({ gaps, earnings: null, floor: 0.01 })
+  const b = priceMarket({ gaps, earnings: null, floor: 0.01, dailyVol: 0.02 })
+  assert.ok(b.sigma > a.sigma && b.rates[4] > a.rates[4])
+  const day = 86_400_000
+  const bars = [{ t: 0, open: 100, close: 100 }, { t: 3 * day, open: 100, close: 101 }, { t: 4 * day, open: 101, close: 101 }]
+  assert.equal(weekendGaps(bars).length, 0)
+})
+
+test('a bad Yahoo print is replaced by the feed, and stops moving the price', async () => {
+  const { checkAgainstFeed } = await import('../lib/data.mjs')
+  const { nyTime } = await import('../lib/time.mjs')
+  const { stressSeries } = await import('../lib/pricing.mjs')
+  // 300 trading days of a quiet stock, and a feed that agrees with every close and open
+  const days = []
+  for (let t = Date.UTC(2025, 0, 6); days.length < 300; t += 86_400_000) {
+    const wd = new Date(t).getUTCDay()
+    if (wd > 0 && wd < 6) days.push(new Date(t).toISOString().slice(0, 10))
+  }
+  const px = (i) => 100 * (1 + 0.01 * Math.sin(i))
+  const bars = days.map((d, i) => ({ t: nyTime(d, 9, 30), open: px(i) * 0.999, close: px(i) }))
+  const rounds = days.flatMap((d, i) => [
+    { t: nyTime(d, 9, 34), p: px(i) * 0.999 },
+    { t: nyTime(d, 15, 59), p: px(i) * 1.003 }, // feed and close a little apart, as live
+  ])
+  assert.deepEqual(checkAgainstFeed(bars, rounds).fixed, [])
+  // One close printed at half the price, and one open 30% low.
+  const bad = bars.map((b, i) => (i === 295 ? { ...b, close: b.close / 2 } : i === 290 ? { ...b, open: b.open * 0.7 } : b))
+  const { bars: fixed, fixed: what } = checkAgainstFeed(bad, rounds)
+  assert.deepEqual(what.map((f) => f.field), ['open', 'close'])
+  assert.ok(stressSeries(bad).at(-1).ratio > 5)
+  assert.ok(Math.abs(stressSeries(fixed).at(-1).ratio - stressSeries(bars).at(-1).ratio) < 0.05)
+  // Days the feed does not cover are left alone.
+  assert.deepEqual(checkAgainstFeed(bad, rounds.slice(-4)).fixed, [])
 })
