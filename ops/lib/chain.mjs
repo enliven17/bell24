@@ -62,6 +62,55 @@ export async function feedPrice(feed) {
   return { answer, updatedAt: Number(updatedAt) * 1000 }
 }
 
+/**
+ * The feed round that was live at `atMs`: updated at or before it, with the next round after it. This is the round
+ * Bell24's lock and finalize accept. Steps back from the latest round in doubling strides, then bisects, so a keeper
+ * that runs hours late still needs only a handful of reads. Stays inside the feed's current phase (the high 16 bits
+ * of a proxy round id). Throws if no round in that phase is old enough.
+ */
+export async function roundAt(client, feed, atMs) {
+  const t = BigInt(Math.floor(atMs / 1000))
+  const timeOf = async (id) => {
+    try {
+      const [, , , updatedAt] = await client.readContract({ address: feed, abi: FEED_ABI, functionName: 'getRoundData', args: [id] })
+      return updatedAt > 0n ? updatedAt : null
+    } catch {
+      return null
+    }
+  }
+  const [latest, , , latestAt] = await client.readContract({ address: feed, abi: FEED_ABI, functionName: 'latestRoundData' })
+  if (latestAt <= t) return latest
+  const first = ((latest >> 64n) << 64n) + 1n
+  let hi = latest // known updated after t
+  let lo = null // known updated at or before t
+  for (let step = 1n; lo === null; step *= 2n) {
+    const id = latest - step < first ? first : latest - step
+    const at = await timeOf(id)
+    if (at !== null && at <= t) lo = id
+    else if (id === first) throw new Error(`${feed} has no round at or before ${new Date(atMs).toISOString()}`)
+    else if (at !== null) hi = id
+  }
+  while (hi - lo > 1n) {
+    const mid = (lo + hi) / 2n
+    const at = await timeOf(mid)
+    if (at === null) throw new Error(`${feed} round ${mid} is missing`)
+    if (at <= t) lo = mid
+    else hi = mid
+  }
+  return lo
+}
+
+/** One round id per market, in contract order, for lock (at the close) or finalize (at settlement). */
+export const roundsAt = (d, atMs) => Promise.all(d.markets.map((m) => roundAt(publicClient, m.feed, atMs)))
+
+/** The real Base mainnet answer that was live at `atMs`. */
+export async function mainnetPriceAt(feed, atMs) {
+  const id = await roundAt(mainnetClient, feed, atMs)
+  const [, answer] = await mainnetClient.readContract({ address: feed, abi: FEED_ABI, functionName: 'getRoundData', args: [id] })
+  if (answer <= 0n) throw new Error(`Bad mainnet answer from ${feed}`)
+  return answer
+}
+
 /** Settle every still-active policy of a closure, 100 at a time. */
 export async function settleAll(w, b, closureId) {
   const ids = await b.read('policiesIn', [closureId])

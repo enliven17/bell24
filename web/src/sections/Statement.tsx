@@ -159,7 +159,7 @@ export default function Statement() {
           <div>
             <h3>Paid At The Open, Automatically</h3>
             <p>
-              Thirty minutes after Wall Street reopens, the contract reads Chainlink. If the drop beats your deductible,
+              Thirty minutes after Monday's open, the contract reads Chainlink. If the drop beats your deductible,
               USDC lands in your wallet. No claim form, no waiting, no one to ask.
             </p>
             <Link className="btn btn-line" href="#payout">

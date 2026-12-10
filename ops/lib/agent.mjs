@@ -4,7 +4,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { z } from 'zod'
 import { dailyBars, earningsInClosure } from './data.mjs'
-import { drivers, level, priceMarket, templateNote, weekendGaps } from './pricing.mjs'
+import { INDEX, INDEX_WEEKENDS, MIN_WEEKENDS, drivers, level, marketFloor, priceMarket, stressSeries, templateNote, weekendGaps } from './pricing.mjs'
 import { log } from './config.mjs'
 
 export const AGENT_MODEL = 'claude-opus-5-5'
@@ -39,53 +39,81 @@ async function claudeNote(facts) {
 }
 
 /**
- * Price every market for the closure from `closeDay` to `openDay`.
- * Returns the arrays `setRates` takes and the note as a JSON string.
+ * Price every market for the closure from `closeDay` to `openDay`. Fails closed: a market whose history cannot be
+ * read and checked, or every market when the earnings calendar cannot be read, comes back as `null` with a reason in
+ * `unavailable`, never at a guessed price. The keeper keeps the rates already posted for those markets (none, before
+ * the first good read) and retries on its next pass.
  */
-export async function runAgent(markets, { closureId, closeDay, openDay }) {
+export async function runAgent(markets, { closureId, closeDay, openDay, writeNote = true }) {
+  const unavailable = {}
   let earnings = {}
   try {
     earnings = await earningsInClosure(closeDay, openDay, markets.map((m) => m.ticker))
   } catch (e) {
     log('agent: earnings calendar unavailable:', e.message)
+    for (const m of markets) unavailable[m.symbol] = 'Earnings calendar unavailable'
+  }
+
+  // The market floor needs five years of index weekends. Without them no stock can be priced safely.
+  let floor = null
+  try {
+    const indexGaps = weekendGaps(await dailyBars(INDEX, Date.now(), '10y'))
+    if (indexGaps.length < INDEX_WEEKENDS) throw new Error(`only ${indexGaps.length} weekends of history`)
+    floor = marketFloor(indexGaps)
+  } catch (e) {
+    log(`agent: no checked history for ${INDEX}: ${e.message}`)
+    for (const m of markets) unavailable[m.symbol] ??= 'Market index unavailable'
   }
 
   const priced = {}
   for (const m of markets) {
-    let gaps = []
+    if (unavailable[m.symbol]) continue
     try {
-      gaps = weekendGaps(await dailyBars(m.ticker))
+      const bars = await dailyBars(m.ticker)
+      const gaps = weekendGaps(bars)
+      if (gaps.length < MIN_WEEKENDS) throw new Error(`only ${gaps.length} weekends of history`)
+      const stress = stressSeries(bars).at(-1)
+      if (!stress || !Number.isFinite(stress.ratio)) throw new Error('not enough daily bars to measure stress')
+      const p = priceMarket({ gaps, earnings: earnings[m.ticker] ?? null, floor, stress: stress.ratio })
+      priced[m.symbol] = { ...p, drivers: drivers(p, earnings[m.ticker]) }
     } catch (e) {
-      log(`agent: no history for ${m.ticker} (${e.message}), pricing it as a volatile stock`)
-      gaps = Array.from({ length: 8 }, (_, i) => ({ t: i, gap: (i % 2 ? 1 : -1) * 0.04 }))
+      log(`agent: no checked history for ${m.ticker}: ${e.message}`)
+      unavailable[m.symbol] = 'Price history unavailable'
     }
-    const p = priceMarket({ gaps, earnings: earnings[m.ticker] ?? null })
-    priced[m.symbol] = { ...p, drivers: drivers(p, earnings[m.ticker]) }
   }
+
+  const degraded = Object.keys(unavailable).length > 0
+  const summary = markets
+    .map((m) => (priced[m.symbol] ? `${m.symbol} ${priced[m.symbol].score}/${priced[m.symbol].rate}ppm` : `${m.symbol} unavailable`))
+    .join(', ')
+  if (!Object.keys(priced).length) return { rates: markets.map(() => null), scores: markets.map(() => null), note: null, summary, degraded }
 
   const top = Math.max(...Object.values(priced).map((p) => p.score))
   const facts = Object.fromEntries(
     Object.entries(priced).map(([s, p]) => [s, { score: p.score, premiumMultiplier: p.mult, drivers: p.drivers }]),
   )
-  const written = await claudeNote(facts)
+  // A degraded pass is retried every keeper tick until the data is back: the template keeps those retries free.
+  const written = writeNote && !degraded ? await claudeNote(facts) : null
   const words = written ?? templateNote(priced)
   const note = {
-    v: 1,
+    v: 2,
     at: new Date().toISOString(),
     closure: closureId,
     level: level(top),
     headline: words.headline.slice(0, 140),
     body: words.body.slice(0, 600),
     writer: written ? AGENT_MODEL : 'template',
-    inputs: ['Weekend gaps, last 52 closures (Yahoo Finance)', 'Earnings calendar (Nasdaq)', 'Chainlink NAV feeds on Base'],
+    inputs: ['Weekend gaps, last 52 closures (Yahoo Finance)', `${INDEX} weekend gaps, last five years (market floor)`, 'Earnings calendar (Nasdaq)', 'Chainlink NAV feeds on Base'],
     markets: Object.fromEntries(
       Object.entries(priced).map(([s, p]) => [s, { score: p.score, level: p.level, mult: p.mult, rate: p.rate, sigma: p.sigma, drivers: p.drivers, gaps: p.gaps }]),
     ),
+    ...(degraded ? { degraded: true, unavailable } : {}),
   }
   return {
-    rates: markets.map((m) => priced[m.symbol].rate),
-    scores: markets.map((m) => priced[m.symbol].score),
+    rates: markets.map((m) => priced[m.symbol]?.rates ?? null),
+    scores: markets.map((m) => priced[m.symbol]?.score ?? null),
     note: JSON.stringify(note),
-    summary: markets.map((m) => `${m.symbol} ${priced[m.symbol].score}/${priced[m.symbol].rate}ppm`).join(', '),
+    summary,
+    degraded,
   }
 }

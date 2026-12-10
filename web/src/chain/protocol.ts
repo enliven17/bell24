@@ -35,7 +35,7 @@ export type ClosureView = {
   paid: number
   note: Note | null
   /** Per market, by symbol: closing and opening prices (0 until taken), the agent's rate and score. */
-  markets: Record<string, { ref: number; open: number; rate: number; score: number }>
+  markets: Record<string, { ref: number; open: number; rates: number[]; score: number }>
 }
 
 export type MarketView = {
@@ -113,7 +113,7 @@ async function readClosure(id: bigint): Promise<ClosureView> {
         Promise.all([
           client.readContract({ ...b, functionName: 'refPrice', args: [id, BigInt(i)] }),
           client.readContract({ ...b, functionName: 'openPrice', args: [id, BigInt(i)] }),
-          client.readContract({ ...b, functionName: 'rateOf', args: [id, BigInt(i)] }),
+          client.readContract({ ...b, functionName: 'ratesOf', args: [id, BigInt(i)] }),
           client.readContract({ ...b, functionName: 'scoreOf', args: [id, BigInt(i)] }),
         ]),
       ),
@@ -132,8 +132,8 @@ async function readClosure(id: bigint): Promise<ClosureView> {
     note: parseNote(note),
     markets: Object.fromEntries(
       D.markets.map((m, i) => {
-        const [ref, open, rate, score] = per[i]
-        return [m.symbol, { ref: Number(ref) / 1e8, open: Number(open) / 1e8, rate: Number(rate), score: Number(score) }]
+        const [ref, open, rates, score] = per[i]
+        return [m.symbol, { ref: Number(ref) / 1e8, open: Number(open) / 1e8, rates: rates.map(Number), score: Number(score) }]
       }),
     ),
   }

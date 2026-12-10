@@ -4,15 +4,15 @@ import { useApp, type StockView } from '../state'
 import { BarChart, Card, compactUsd, Empty, IconSpark, PageHeader, Stat, Table, Tag, type Column } from '../ui'
 import { RiskBars, StockCell } from './parts'
 
-/** The agent prices at 1.6× its expected payout, so premiums ÷ 1.6 is what it expected the pool to pay. */
-const LOAD = 1.6
+/** The agent prices for underwriters to keep 37.5% of premiums, so 62.5% of premiums is what it budgets to pay out. */
+const PAYOUT_SHARE = 0.625
 
 export function Agent() {
   const { stocks, note, quote, p } = useApp()
   const done = (p?.history ?? []).filter((c) => c.phase === 'Finalized').slice(0, 10)
   const premiums = done.reduce((n, c) => n + c.premiums, 0)
   const paid = done.reduce((n, c) => n + c.owed, 0)
-  const expected = premiums / LOAD
+  const expected = premiums * PAYOUT_SHARE
   const big = done.filter((c) => c.owed > 0)
   const flagged = (c: (typeof done)[number]) => {
     const w = worstGap(c)
@@ -64,7 +64,7 @@ export function Agent() {
       header: 'Per $1,000',
       align: 'right',
       hide: 'sm',
-      cell: (r) => (r.rate ? <span className="mono">{usd(quote(r.sym, 1000, 0.05, 0.15))}</span> : <span className="ap-muted">Not priced</span>),
+      cell: (r) => (r.rates[4] ? <span className="mono">{usd(quote(r.sym, 1000, 0.05, 0.15))}</span> : <span className="ap-muted">Not priced</span>),
     },
   ]
 
@@ -130,7 +130,7 @@ export function Agent() {
                   { name: 'Expected', tone: 'muted' },
                   { name: 'Paid', tone: 'orange' },
                 ]}
-                data={chrono.map((c) => ({ label: nyDay(c.closesAt), values: [c.premiums / LOAD, c.owed] }))}
+                data={chrono.map((c) => ({ label: nyDay(c.closesAt), values: [c.premiums * PAYOUT_SHARE, c.owed] }))}
                 format={(n) => usd(n, 2)}
                 axisFormat={compactUsd}
                 label="Expected payouts against actual payouts per closure"

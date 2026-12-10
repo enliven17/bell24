@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { expectedPayout, Phi, priceMarket, ratePpm, score, weekendGaps, templateNote, drivers } from '../lib/pricing.mjs'
+import { expectedPayout, LOAD, MAX_RATE_PPM, MIN_RATE_PPM, Phi, priceMarket, ratePpm, score, TIERS, tierRates, weekendGaps, templateNote, drivers } from '../lib/pricing.mjs'
 import { nextClosure, nyTime, nyDate, marketOpen } from '../lib/time.mjs'
 
 test('normal CDF', () => {
@@ -19,9 +19,29 @@ test('expected payout grows with volatility and stays inside the band', () => {
   assert.ok(mid > 0.0005 && mid < 0.003, String(mid))
 })
 
-test('rates are clamped to the contract bounds', () => {
-  assert.equal(ratePpm(0.0001), 300)
-  assert.ok(ratePpm(1) <= 50_000)
+test('rates stay inside the contract bounds, or withdraw the quote', () => {
+  assert.equal(ratePpm(0.0001), MIN_RATE_PPM)
+  for (const sigma of [0.001, 0.01, 0.03, 0.08, 0.2, 1]) {
+    for (const r of tierRates(sigma)) assert.ok(r === 0 || (r >= MIN_RATE_PPM && r <= MAX_RATE_PPM), `${sigma}: ${r}`)
+  }
+  // Too wild to sell below cost: the widest tier stops quoting before the narrowest one.
+  const wild = tierRates(0.3)
+  assert.equal(wild[2], 0) // 3% to 20%
+  assert.ok(wild[6] > 0) // 8% to 10%
+})
+
+test('each tier is priced on its own expected payout, not as a multiple of one rate', () => {
+  for (const sigma of [0.015, 0.03, 0.06]) {
+    const r = tierRates(sigma)
+    TIERS.forEach((t, i) => {
+      if (r[i] <= MIN_RATE_PPM) return // floored
+      const fair = expectedPayout(sigma, t.deductible, t.limit) * LOAD * 1e6
+      assert.ok(Math.abs(r[i] - fair) <= 1, `${sigma} tier ${i}: ${r[i]} vs ${fair}`)
+    })
+    // A lower deductible always costs more, a higher limit never costs less.
+    assert.ok(r[1] > r[4] && r[4] > r[7])
+    assert.ok(r[3] <= r[4] && r[4] <= r[5])
+  }
 })
 
 test('score is monotone', () => {

@@ -100,9 +100,9 @@ function CoverForm({ sym }: { sym: string }) {
 
   const covered = Math.min(Math.max(Math.floor(amount), 0), max)
   const tier = tierOf(deductible, limit)
-  const units = quoteUnits(s.rate, covered, tier)
+  const units = quoteUnits(s.rates, covered, tier)
   const quote = Number(units) / 1e6
-  const priced = s.rate > 0
+  const priced = s.rates[tier] > 0
   const runs = Math.floor(budget / Math.max(quote, 0.01))
   const overCap = amount > max
   const tooSmall = covered > 0 && covered < MIN_COVER

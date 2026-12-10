@@ -30,8 +30,8 @@ const TICKERS = [
 function HourGrid() {
   return (
     <div className="viz-hours" aria-hidden="true">
-      {Array.from({ length: 65 }, (_, i) => (
-        <span key={i} className={i === 8 || i === 32 || i === 56 ? 'is-midnight' : ''} />
+      {Array.from({ length: 50 }, (_, i) => (
+        <span key={i} className={i === 6 || i === 30 ? 'is-midnight' : ''} />
       ))}
     </div>
   )
@@ -95,8 +95,8 @@ function Split() {
 }
 
 const STATS = [
-  { k: 'Weekend freeze', v: 65, unit: 'h', note: 'Chainlink holds Friday 4pm until Monday 9:30am ET.', viz: <HourGrid /> },
-  { k: 'Stocks at launch', v: 4, unit: '', note: 'One shared pool, priced as if they gap together.', viz: <Tickers /> },
+  { k: 'Dark weekend', v: 50, unit: 'h', note: 'No US venue trades from Friday evening to Sunday 8pm ET. Chainlink stands still.', viz: <HourGrid /> },
+  { k: 'Stocks at launch', v: 4, unit: '', note: 'One shared pool, capped as if they all gap together.', viz: <Tickers /> },
   { k: 'Settles after open', v: 30, unit: 'min', note: 'Payouts read the Chainlink price 30 minutes into Monday.', viz: <Dial /> },
   { k: 'Protocol fee', v: 10, unit: '%', note: 'A cut of every premium. Underwriters keep the rest.', viz: <Split /> },
 ]

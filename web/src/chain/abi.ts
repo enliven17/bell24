@@ -525,25 +525,6 @@ export const bell24Abi = [
   },
   {
     "type": "function",
-    "name": "deductibleFactorBps",
-    "inputs": [
-      {
-        "name": "tier",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "pure"
-  },
-  {
-    "type": "function",
     "name": "deposit",
     "inputs": [
       {
@@ -569,7 +550,13 @@ export const bell24Abi = [
   {
     "type": "function",
     "name": "finalize",
-    "inputs": [],
+    "inputs": [
+      {
+        "name": "rounds",
+        "type": "uint80[]",
+        "internalType": "uint80[]"
+      }
+    ],
     "outputs": [],
     "stateMutability": "nonpayable"
   },
@@ -828,7 +815,13 @@ export const bell24Abi = [
   {
     "type": "function",
     "name": "lock",
-    "inputs": [],
+    "inputs": [
+      {
+        "name": "rounds",
+        "type": "uint80[]",
+        "internalType": "uint80[]"
+      }
+    ],
     "outputs": [],
     "stateMutability": "nonpayable"
   },
@@ -1331,12 +1324,17 @@ export const bell24Abi = [
     "name": "rateOf",
     "inputs": [
       {
-        "name": "",
+        "name": "closureId",
         "type": "uint256",
         "internalType": "uint256"
       },
       {
-        "name": "",
+        "name": "market",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "tier",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -1346,6 +1344,30 @@ export const bell24Abi = [
         "name": "",
         "type": "uint32",
         "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "ratesOf",
+    "inputs": [
+      {
+        "name": "closureId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "market",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32[9]",
+        "internalType": "uint32[9]"
       }
     ],
     "stateMutability": "view"
@@ -2336,6 +2358,11 @@ export const bell24Abi = [
   },
   {
     "type": "error",
+    "name": "BadRound",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "BadTier",
     "inputs": []
   },
@@ -2574,6 +2601,11 @@ export const bell24Abi = [
   {
     "type": "error",
     "name": "PremiumTooHigh",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "RateCut",
     "inputs": []
   },
   {

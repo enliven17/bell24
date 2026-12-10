@@ -15,8 +15,9 @@ import {AggregatorV3Interface} from "./interfaces/AggregatorV3Interface.sol";
 
 /// @title bell24: cover for stock tokens across the market closure.
 /// @notice Underwriters deposit USDC into this ERC-4626 vault. Holders of a listed stock token buy cover for the next
-/// closure (Friday close to Monday open). After the open, the Chainlink price decides: if the token reopened below the
-/// frozen close by more than the deductible, the holder is paid USDC, capped at the limit.
+/// closure (Friday close to Monday open). After the open, the Chainlink price decides: if the token reopened below
+/// Friday's close by more than the deductible, the holder is paid USDC, capped at the limit. Both prices are the feed's
+/// answer at a fixed time (closesAt, settlesAt), proven from round history, never whatever it says when someone calls.
 /// Payout = covered x (drop - deductible), capped at (limit - deductible).
 contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -78,8 +79,8 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
     uint256 public constant TIERS = 9; // tier = deductibleIndex * 3 + limitIndex
     uint256 public constant MIN_COVER = 10e6; // 10 USDC
     uint256 public constant MIN_PREMIUM = 0.1e6; // 0.10 USDC
-    uint32 public constant MIN_RATE_PPM = 100; // 0.01% of covered per 10% band
-    uint32 public constant MAX_RATE_PPM = 50_000; // 5% of covered per 10% band
+    uint32 public constant MIN_RATE_PPM = 100; // 0.01% of covered
+    uint32 public constant MAX_RATE_PPM = 50_000; // 5% of covered
     uint256 public constant MONTH = 30 days;
     uint256 private constant WAD = 1e18;
 
@@ -92,7 +93,9 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
 
     mapping(uint256 => mapping(uint256 => uint256)) public refPrice; // closure => market => price at the close
     mapping(uint256 => mapping(uint256 => uint256)) public openPrice; // closure => market => price after the open
-    mapping(uint256 => mapping(uint256 => uint32)) public rateOf; // closure => market => ppm, set by the agent
+    // closure => market => premium per tier, in ppm of covered, set by the agent. Each tier has its own rate: the
+    // expected payout of a 3-10% band is not a fixed multiple of a 5-15% band's, it depends on the stock's volatility.
+    mapping(uint256 => mapping(uint256 => uint32[TIERS])) private _rates;
     mapping(uint256 => mapping(uint256 => uint8)) public scoreOf; // closure => market => 0..100, set by the agent
     mapping(uint256 => string) public noteOf; // closure => the agent's risk note (JSON)
     mapping(uint256 => mapping(uint256 => uint256[TIERS])) private _bucket; // closure => market => covered per tier
@@ -118,6 +121,7 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
     event ClosureLocked(uint256 indexed closureId);
     event ClosureFinalized(uint256 indexed closureId, uint256 owed);
     event ClosureVoided(uint256 indexed closureId, uint256 refunds);
+    /// `ratesPpm` is market-major: market i's rate for tier t is at i * TIERS + t.
     event RatesSet(uint256 indexed closureId, uint32[] ratesPpm, uint8[] scores, string note);
     event CoverBought(
         uint256 indexed policyId,
@@ -137,6 +141,7 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
 
     error NotKeeper();
     error NotAgent();
+    error RateCut();
     error NotHolder();
     error BadMarket();
     error BadTier();
@@ -152,6 +157,7 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
     error AutopilotOff();
     error AlreadyCovered();
     error StalePrice();
+    error BadRound();
     error NothingToClaim();
 
     modifier onlyKeeper() {
@@ -185,12 +191,6 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
         return l == 0 ? 1000 : l == 1 ? 1500 : 2000;
     }
 
-    /// (5% / deductible) ^ 0.6, in basis points: a lower deductible costs more.
-    function deductibleFactorBps(uint256 tier) public pure returns (uint256) {
-        uint256 d = tier / 3;
-        return d == 0 ? 13586 : d == 1 ? 10000 : 7543;
-    }
-
     function maxPayout(uint256 covered, uint256 tier) public pure returns (uint256) {
         return covered * (limitBps(tier) - deductibleBps(tier)) / 10_000;
     }
@@ -207,11 +207,19 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
 
     /// Premium in USDC for `covered` USDC of `market` at `tier` in the current closure. Zero when there is no quote.
     function quote(uint256 market, uint256 covered, uint256 tier) public view returns (uint256) {
-        uint256 rate = rateOf[currentClosure][market];
+        if (tier >= TIERS) revert BadTier();
+        uint256 rate = _rates[currentClosure][market][tier];
         if (rate == 0) return 0;
-        uint256 band = limitBps(tier) - deductibleBps(tier);
-        uint256 p = Math.ceilDiv(covered * rate * band * deductibleFactorBps(tier), 1e6 * 1000 * 10_000);
+        uint256 p = Math.ceilDiv(covered * rate, 1e6);
         return p < MIN_PREMIUM ? MIN_PREMIUM : p;
+    }
+
+    function rateOf(uint256 closureId, uint256 market, uint256 tier) external view returns (uint32) {
+        return _rates[closureId][market][tier];
+    }
+
+    function ratesOf(uint256 closureId, uint256 market) external view returns (uint32[TIERS] memory) {
+        return _rates[closureId][market];
     }
 
     // ---------------------------------------------------------------- prices
@@ -232,11 +240,20 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
         return Math.mulDiv(m.token.balanceOf(holder) * p, 1e6, scale);
     }
 
-    function _tryPrice(uint256 market) private view returns (bool ok, uint256 answer, uint256 updatedAt) {
-        try _markets[market].feed.latestRoundData() returns (uint80, int256 a, uint256, uint256 u, uint80) {
-            if (a > 0 && u <= block.timestamp) return (true, uint256(a), u);
+    /// The answer of `market`'s feed that was live at time `t`: round `r` was updated at or before `t`, and it is the
+    /// latest round or the round after it was updated after `t`. Reverts on any other round, so a caller can only
+    /// name the one true answer, never pick a price. A feed that cannot prove it (dead, or an aggregator change at
+    /// `t`) blocks the call until the closure voids on time.
+    function _priceAt(uint256 market, uint80 r, uint256 t) private view returns (int256 answer, uint256 updatedAt) {
+        AggregatorV3Interface f = _markets[market].feed;
+        (, answer,, updatedAt,) = f.getRoundData(r);
+        if (updatedAt == 0 || updatedAt > t) revert BadRound();
+        (uint80 latest,,,,) = f.latestRoundData();
+        if (r == latest) return (answer, updatedAt);
+        try f.getRoundData(r + 1) returns (uint80, int256, uint256, uint256 next, uint80) {
+            if (next > t) return (answer, updatedAt);
         } catch {}
-        return (false, 0, 0);
+        revert BadRound();
     }
 
     // ---------------------------------------------------------------- admin
@@ -296,52 +313,68 @@ contract Bell24 is ERC4626, Ownable2Step, ReentrancyGuard {
         if (closesAt <= block.timestamp || opensAt <= closesAt || opensAt - closesAt > 5 days) revert BadParams();
     }
 
+    /// Post every market's rate for every tier (market-major, see RatesSet) and the risk note. The agent can raise a
+    /// rate or withdraw a quote (0) but never cut a live one: a leaked agent key cannot cheapen cover before the bell
+    /// and buy it. The owner can set any rate, to correct a mistake.
     function setRates(uint256 closureId, uint32[] calldata ratesPpm, uint8[] calldata scores, string calldata note) external {
-        if (msg.sender != agent && msg.sender != owner()) revert NotAgent();
+        bool isOwner = msg.sender == owner();
+        if (msg.sender != agent && !isOwner) revert NotAgent();
         Closure storage c = _closures[closureId];
         if (closureId != currentClosure || c.phase != Phase.Open || block.timestamp >= c.closesAt) revert WrongPhase();
         uint256 n = _markets.length;
-        if (ratesPpm.length != n || scores.length != n) revert BadParams();
+        if (ratesPpm.length != n * TIERS || scores.length != n) revert BadParams();
         for (uint256 i; i < n; i++) {
-            uint32 r = ratesPpm[i];
-            if ((r != 0 && (r < MIN_RATE_PPM || r > MAX_RATE_PPM)) || scores[i] > 100) revert BadParams();
-            rateOf[closureId][i] = r;
+            if (scores[i] > 100) revert BadParams();
+            uint32[TIERS] storage live = _rates[closureId][i];
+            for (uint256 t; t < TIERS; t++) {
+                uint32 r = ratesPpm[i * TIERS + t];
+                if (r != 0 && (r < MIN_RATE_PPM || r > MAX_RATE_PPM)) revert BadParams();
+                if (!isOwner && r != 0 && r < live[t]) revert RateCut();
+                live[t] = r;
+            }
             scoreOf[closureId][i] = scores[i];
         }
         noteOf[closureId] = note;
         emit RatesSet(closureId, ratesPpm, scores, note);
     }
 
-    /// Anyone, after the close: take each stock's frozen closing price.
-    function lock() external {
+    /// Anyone, after the close: record each stock's price as it stood at the bell. The feed keeps moving after the
+    /// close (post-market, overnight), so the caller names the feed round that was live at closesAt, one per market,
+    /// and the contract checks it. Who locks, and when, cannot change the reference price.
+    function lock(uint80[] calldata rounds) external {
         uint256 id = currentClosure;
         Closure storage c = _closures[id];
         if (c.phase != Phase.Open || block.timestamp < c.closesAt) revert WrongPhase();
-        // Too late: the price may already include the open. Refund instead of settling on it.
+        // Too late: nobody locked over the whole closure. Refund rather than settle a closure nobody ran.
         if (block.timestamp >= c.opensAt) return _void(id);
         uint256 n = _markets.length;
+        if (rounds.length != n) revert BadParams();
         for (uint256 i; i < n; i++) {
-            (bool ok, uint256 p, uint256 u) = _tryPrice(i);
-            if (!ok || u + maxPriceAge < c.closesAt) return _void(id);
-            refPrice[id][i] = p;
+            (int256 a, uint256 u) = _priceAt(i, rounds[i], c.closesAt);
+            if (a <= 0 || u + maxPriceAge < c.closesAt) return _void(id);
+            refPrice[id][i] = uint256(a);
         }
         c.phase = Phase.Locked;
         emit ClosureLocked(id);
     }
 
-    /// Anyone, from 30 minutes after the open: take each stock's opening price and fix what the pool owes.
-    function finalize() external {
+    /// Anyone, from 30 minutes after the open: record each stock's price as it stood at settlesAt and fix what the
+    /// pool owes. As with lock, the caller names the feed round live at settlesAt, so the moment of the call within
+    /// finalizeWindow cannot move the payout.
+    function finalize(uint80[] calldata rounds) external {
         uint256 id = currentClosure;
         Closure storage c = _closures[id];
         if (c.phase != Phase.Locked || block.timestamp < c.settlesAt) revert WrongPhase();
         if (block.timestamp > c.settlesAt + finalizeWindow) return _void(id);
-        uint256 owed;
         uint256 n = _markets.length;
+        if (rounds.length != n) revert BadParams();
+        uint256 owed;
         for (uint256 i; i < n; i++) {
-            (bool ok, uint256 p,) = _tryPrice(i);
-            // A feed that has not moved since the close means the price is within its deviation threshold,
-            // far inside every deductible, so the last answer is still the right one to settle on.
-            if (!ok) return _void(id);
+            // No freshness check: a feed that has not moved since the close is within its deviation threshold,
+            // far inside every deductible, so its last answer is still the right one to settle on.
+            (int256 a,) = _priceAt(i, rounds[i], c.settlesAt);
+            if (a <= 0) return _void(id);
+            uint256 p = uint256(a);
             openPrice[id][i] = p;
             uint256 ref = refPrice[id][i];
             for (uint256 t; t < TIERS; t++) {

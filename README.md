@@ -10,9 +10,9 @@
 
 ## What it is
 
-Coinbase's stock tokens on Base (NVDAc, AAPLc, METAc, GOOGLc) trade all weekend, but their Chainlink price freezes at Friday's close. Whatever happens over those 65 hours lands at Monday's open as a single jump.
+Coinbase's stock tokens on Base (NVDAc, AAPLc, METAc, GOOGLc) trade all weekend, but US stock markets don't. Their Chainlink price follows the stock through regular, after-hours and overnight sessions, then stands still from Friday evening until overnight trading opens on Sunday at 8pm ET. Whatever happens over those 50 or so hours lands as a single jump, and by Monday's open it is priced in.
 
-bell24 lets holders keep the position and cover the jump. Switch on cover before the bell. If the stock reopens against you past your deductible, USDC lands in your wallet automatically. An agent prices every closure, and underwriters back the pool with USDC and keep the premiums when weekends are calm.
+bell24 lets holders keep the position and cover the drop from Friday's close to Monday's open. Switch on cover before the bell. If the stock reopens against you past your deductible, USDC lands in your wallet automatically. An agent prices every closure, and underwriters back the pool with USDC and keep the premiums when weekends are calm.
 
 | Term | Meaning | Example |
 |---|---|---|
@@ -47,7 +47,7 @@ bell24 lets holders keep the position and cover the jump. Switch on cover before
     <td><img src="docs/screens/app-vault.png" alt="Underwriter vault"></td>
   </tr>
   <tr>
-    <td><b>Live.</b> Weekend trading against the frozen close, and the payout if it opened now.</td>
+    <td><b>Live.</b> Weekend trading against Friday's close, and the payout if it opened now.</td>
     <td><b>Vault.</b> Deposit USDC, see exposure and every past closure.</td>
   </tr>
 </table>
@@ -71,9 +71,11 @@ ops/         keeper, pricing agent, deploy and demo scripts (Node, viem)
 web/         landing page and the /app that reads and writes the contract (React, wagmi, viem)
 ```
 
-**Closures.** The keeper schedules each market closure (weekends, holidays, early closes on the NYSE calendar). Cover sells until the bell. At the close the contract locks and records each stock's Chainlink price. Thirty minutes after the open it records the opening price, computes every payout, and the keeper pays them out in USDC. If a price is stale or the keeper is late, the closure voids and every premium is refunded.
+**Closures.** The keeper schedules each market closure (weekends, holidays, early closes on the NYSE calendar). Cover sells until the bell. After the close the contract locks and records each stock's Chainlink price as it stood at the bell. Thirty minutes after the open it records the price as it stood at that moment, computes every payout, and the keeper pays them out in USDC. The feed keeps moving after hours, so the caller names the feed round that was live at each of those two moments, and the contract checks the round against the feed's history: whoever calls, and however late, the prices are the same. If a price is stale or nobody locks or settles in time, the closure voids and every premium is refunded.
 
-**Pricing agent.** For each stock it reads two years of daily bars and the earnings calendar, measures the downside volatility of weekend gaps, and prices the expected payout with a 1.6× load. Rates, scores and a risk note go onchain before sales open, and refresh Friday at noon ET. With `ANTHROPIC_API_KEY` set, Claude writes the note; otherwise a template does.
+**Pricing agent.** A fixed formula sets the prices; Claude only writes the risk note. For each stock it measures the downside volatility of the last 52 weekend gaps, never below a market floor of 1.5× QQQ's weekend volatility over five years, and raises it when earnings land inside the closure. It then scales that volatility by how jumpy the stock has been: a stock swinging twice its usual amount over the last 20 trading days is priced at twice the weekend risk, never below usual. Buyers come when markets look shaky, and that is when the big Monday drops cluster. Each of the nine tiers is priced at its own expected payout under a two-part gap distribution (7% of weekends 3.8× wilder, fitted on 2000–2012). The markup is set so that over the last ten years every stock, the riskiest included, keeps underwriters 37.5% of premiums when buyers come mostly in volatile weeks. A tier whose fair price is above the contract's 5% ceiling gets no quote. If the price history, the index or the earnings calendar cannot be read and checked, the stock gets no quote, or keeps the rates already posted. Rates, scores and the note go onchain before sales open and refresh Friday at noon ET. The contract lets the agent raise a rate but not cut one, so a leaked agent key cannot cheapen cover before the bell. With `ANTHROPIC_API_KEY` set, Claude writes the note; otherwise a template does.
+
+**Backtest.** `npm run backtest` in `ops/` replays every weekend since 2000 for the four stocks. Each closure is priced only from the data before it, then charged and paid by the contract's rules. The report covers underwriters' profit over the last 2, 5 and 10 years under three buying patterns (every weekend, more when volatile, only when volatile), loss ratio by tier, how often each deductible was hit against the forecast, closures priced at the floor, worst years and the shared pool. The gap distribution and the market floor were chosen on 2000–2012 (`-- --fit`, `-- --floor-sweep`); the markup is tuned on the last ten years (`-- --tune-load`).
 
 **Vault.** Underwriters deposit USDC and earn every premium. Cover sold per closure is capped at 20% of the pool, the vault freezes while a closure is under way, and unearned premiums are not counted as assets until the closure settles.
 
@@ -96,6 +98,8 @@ npm run deploy
 npm run keeper        # one idempotent tick; in production a Convex cron (ops/convex) runs it every 15 minutes
 npm run status
 npm run demo -- NVDAc -9 180   # replay a closure in minutes: NVDAc opens -9%, settles 180s later
+npm run agent                  # dry run: this week's rates for every tier, nothing sent
+npm run backtest               # walk-forward backtest since 2000
 ```
 
 `ops/.env` takes `NETWORK` (`base-sepolia`, `base` or `anvil`), `DEPLOYER_KEY` and optionally `ANTHROPIC_API_KEY`. The web app reads `web/src/chain/deployment.json`, written by the deploy script, and optionally `VITE_RPC_URL` and `VITE_BUILDER_CODE` (an ERC-8021 builder code appended to every transaction).

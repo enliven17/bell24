@@ -1,9 +1,6 @@
 // Mirrors the contract's tier table and premium maths exactly (see Bell24.quote), so the app quotes what the chain charges.
 export const DEDUCTIBLES = [0.03, 0.05, 0.08] as const
 export const LIMITS = [0.1, 0.15, 0.2] as const
-const DED_BPS = [300n, 500n, 800n]
-const LIM_BPS = [1000n, 1500n, 2000n]
-const FACTOR_BPS = [13586n, 10000n, 7543n]
 export const MIN_PREMIUM = 100_000n // 0.10 USDC
 export const MIN_COVER = 10
 
@@ -19,13 +16,12 @@ export const tierTerms = (tier: number) => ({ deductible: DEDUCTIBLES[Math.floor
 export const toUsdc = (usd: number) => BigInt(Math.round(Math.max(usd, 0) * 1e6))
 export const fromUsdc = (x: bigint) => Number(x) / 1e6
 
-/** Premium in USDC units for `covered` dollars at `ratePpm`. Zero when there is no quote. */
-export function quoteUnits(ratePpm: number, covered: number, tier: number) {
-  if (!ratePpm) return 0n
-  const band = LIM_BPS[tier % 3] - DED_BPS[Math.floor(tier / 3)]
-  const num = toUsdc(covered) * BigInt(ratePpm) * band * FACTOR_BPS[Math.floor(tier / 3)]
-  const den = 1_000_000n * 1000n * 10_000n
-  const p = (num + den - 1n) / den
+/** Premium in USDC units for `covered` dollars at `tier`, from the market's per-tier rates (ppm). Zero when there is no quote. */
+export function quoteUnits(ratesPpm: readonly number[], covered: number, tier: number) {
+  const rate = ratesPpm[tier] ?? 0
+  if (!rate) return 0n
+  const num = toUsdc(covered) * BigInt(rate)
+  const p = (num + 999_999n) / 1_000_000n
   return p < MIN_PREMIUM ? MIN_PREMIUM : p
 }
 
@@ -39,6 +35,7 @@ export function payoutUsd(covered: number, ref: number, now: number, tier: numbe
 
 if (import.meta.env.DEV) {
   // Same vectors as contracts/test/Bell24.t.sol test_quoteFormula.
-  const ok = quoteUnits(3000, 1000, 4) === 3_000_000n && quoteUnits(3000, 1000, 0) === 2_853_060n && quoteUnits(1500, 10, 8) === MIN_PREMIUM
+  const r = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
+  const ok = quoteUnits(r, 1000, 4) === 5_000_000n && quoteUnits(r, 1000, 0) === 1_000_000n && quoteUnits(Array(9).fill(1500), 10, 8) === MIN_PREMIUM
   if (!ok) throw new Error('quote maths drifted from the contract')
 }

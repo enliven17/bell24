@@ -15,9 +15,9 @@ console.log(`pool ${usd(await b.read('totalAssets'))}, free ${usd(await b.read('
 for (let i = 0; i < d.markets.length; i++) {
   const m = d.markets[i]
   const p = await feedPrice(m.feed)
-  const rate = await b.read('rateOf', [c.id, BigInt(i)])
+  const rates = (await b.read('ratesOf', [c.id, BigInt(i)])).map(Number)
   const score = await b.read('scoreOf', [c.id, BigInt(i)])
-  console.log(`  ${m.symbol.padEnd(7)} $${(Number(p.answer) / 1e8).toFixed(2).padStart(8)}  updated ${fmtNy(p.updatedAt)}  score ${score}  rate ${rate}ppm`)
+  console.log(`  ${m.symbol.padEnd(7)} $${(Number(p.answer) / 1e8).toFixed(2).padStart(8)}  updated ${fmtNy(p.updatedAt)}  score ${score}  ppm by tier ${rates.join(' ')}`)
 }
 const note = await b.read('noteOf', [c.id])
 if (note) console.log(`note: ${JSON.parse(note).headline}`)

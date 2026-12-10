@@ -72,10 +72,10 @@ export function saveDeployment(d) {
 
 export const BELL24 = () => ABIS.Bell24
 export const MOCK_FEED = () => ABIS.MockFeed
+const ROUND = [{ type: 'uint80' }, { type: 'int256' }, { type: 'uint256' }, { type: 'uint256' }, { type: 'uint80' }]
 export const FEED_ABI = [
-  { type: 'function', name: 'latestRoundData', stateMutability: 'view', inputs: [], outputs: [
-    { type: 'uint80' }, { type: 'int256' }, { type: 'uint256' }, { type: 'uint256' }, { type: 'uint80' },
-  ] },
+  { type: 'function', name: 'latestRoundData', stateMutability: 'view', inputs: [], outputs: ROUND },
+  { type: 'function', name: 'getRoundData', stateMutability: 'view', inputs: [{ type: 'uint80' }], outputs: ROUND },
 ]
 
 export const log = (...a) => console.log(new Date().toISOString(), ...a)

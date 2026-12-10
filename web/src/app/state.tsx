@@ -24,7 +24,8 @@ export type StockView = {
   held: number
   gaps: number[]
   risk: StockRisk
-  rate: number
+  /** Premium per tier, in ppm of covered. 0 where the tier has no quote. */
+  rates: number[]
 }
 export type ActivityKind = 'cover' | 'payout' | 'renewal' | 'deposit' | 'withdraw' | 'cancel'
 export type Activity = { id: string; kind: ActivityKind; title: string; detail: string; amount?: number; unit?: 'usd' | 'usdc'; when: string }
@@ -168,7 +169,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         held: p?.user?.value[m.sym] ?? 0,
         gaps: nm?.gaps ?? [],
         risk: nm ? { score: nm.score, level: nm.level, mult: nm.mult, drivers: nm.drivers } : { ...DEFAULT_RISK, score: onchain?.score ?? 0 },
-        rate: onchain?.rate ?? 0,
+        rates: onchain?.rates ?? Array(9).fill(0),
       }
     })
     const current: Record<string, PolicyView> = {}
@@ -195,7 +196,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       marketOpen,
       quote: (sym, covered, deductible, limit) => {
         const s = stocks.find((x) => x.sym === sym)
-        return s ? fromUsdc(quoteUnits(s.rate, covered, tierOf(deductible, limit))) : 0
+        return s ? fromUsdc(quoteUnits(s.rates, covered, tierOf(deductible, limit))) : 0
       },
       autopilotReserve: (exceptSym) =>
         Object.entries(autopilot).reduce((n, [sym, a]) => (a.on && sym !== exceptSym ? n + toUsdc(a.budget) * 12n : n), 0n),

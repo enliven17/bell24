@@ -15,7 +15,7 @@ const KEEP = 600
 const STORE = 'bell24:weekend'
 const GECKO = 'https://api.geckoterminal.com/api/v2/simple/networks/base/token_price/'
 
-/** Live prices of the real tokens on Base mainnet, which trade all weekend while the Chainlink feed stays frozen. */
+/** Live prices of the real tokens on Base mainnet, which trade all weekend while the Chainlink feed stands still. */
 async function fetchWeekendPrices(tokens: string[]): Promise<Record<string, number>> {
   const r = await fetch(GECKO + tokens.join(','), { headers: { accept: 'application/json' } })
   if (!r.ok) throw new Error(`GeckoTerminal ${r.status}`)
@@ -103,7 +103,7 @@ export function Live() {
     <>
       <PageHeader
         title="Live weekend"
-        sub="Tokens trade all weekend. The oracle stays frozen at Friday's close until the bell."
+        sub="Tokens trade all weekend. The oracle stands still from Friday evening until overnight trading opens Sunday at 8pm ET."
         actions={<Tag tone={error ? 'orange' : 'ink'}>{error ? 'Live prices unavailable' : `Base mainnet trades, ${nyClock(Date.now())} ET`}</Tag>}
       />
 
@@ -115,7 +115,7 @@ export function Live() {
           value={<RollingNumber value={total} format={(n) => usd(n)} />}
           sub={`across ${entries.length} covered ${entries.length === 1 ? 'position' : 'positions'}`}
         />
-        <Stat variant="tile" size="lg" label="Covered" value={usd(covered, 0)} sub="Against the frozen Friday close" />
+        <Stat variant="tile" size="lg" label="Covered" value={usd(covered, 0)} sub="Against Friday's close" />
         <Stat
           variant="tile"
           size="lg"
@@ -194,7 +194,7 @@ function PolicyCard({ s, policy: p, close, path }: { s: StockView; policy: Polic
         <Tag tone={est > 0 ? 'orange' : 'blue'}>{est > 0 ? 'Paying now' : 'Cover active'}</Tag>
       </header>
       <div className="ap-policy-stats">
-        <Stat size="sm" label="Friday close" value={usd(close)} sub="Oracle, frozen" tone="muted" />
+        <Stat size="sm" label="Friday close" value={usd(close)} sub="Oracle at the bell" tone="muted" />
         <Stat size="sm" label="Weekend trading" value={<RollingNumber value={now} format={(n) => usd(n)} />} sub={pct(move)} tone={move < 0 ? 'down' : 'up'} />
         <Stat size="sm" label="If it opened now" value={<RollingNumber value={est} format={(n) => usd(n)} />} className="ap-policy-pay" />
       </div>
@@ -210,7 +210,7 @@ function PolicyCard({ s, policy: p, close, path }: { s: StockView; policy: Polic
           { value: close, label: 'Friday close', tone: 'ink' },
           { value: close * (1 - p.deductible), label: `Pays below −${p.deductible * 100}%`, tone: 'orange' },
         ]}
-        label={`${s.sym} weekend trading against the frozen Friday close`}
+        label={`${s.sym} weekend trading against Friday's close`}
         tooltip={(d) => (
           <>
             <span>{d.label} ET</span>

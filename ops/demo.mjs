@@ -3,7 +3,7 @@
 // moves the close to 180 seconds from now (time to buy cover in the app), locks it, then after a one-minute
 // "weekend" sets NVDAc 9% below the close, finalizes, and pays every policy. The keeper takes over after.
 import { log, loadDeployment, net, wallet } from './lib/config.mjs'
-import { MOCK_FEED_ABI, bell24, chainNow, closureState, send, settleAll } from './lib/chain.mjs'
+import { MOCK_FEED_ABI, bell24, chainNow, closureState, roundsAt, send, settleAll } from './lib/chain.mjs'
 
 const [sym = 'NVDAc', movePct = '-9', leadSec = '180'] = process.argv.slice(2)
 const WEEKEND_SEC = 60
@@ -42,15 +42,15 @@ async function main() {
     log(`closure #${c.id} now closes in ${leadSec}s. Buy cover in the app now.`)
 
     await sleepUntil(c.closesAt)
-    await send(w, { address: b.address, abi: b.abi, functionName: 'lock' })
+    await send(w, { address: b.address, abi: b.abi, functionName: 'lock', args: [await roundsAt(d, c.closesAt)] })
     const ref = await b.read('refPrice', [c.id, BigInt(mi)])
     log(`locked. ${sym} closed at $${Number(ref) / 1e8}`)
 
     await sleepUntil(c.settlesAt)
-    // Set the open price only now, right before finalize, so a keeper pass cannot mirror over it in between.
+    // Post the open price as of settlesAt, the moment finalize reads, right before finalizing.
     const open = (ref * BigInt(Math.round((1 + move) * 1e6))) / 1_000_000n
-    await send(w, { address: d.markets[mi].feed, abi: MOCK_FEED_ABI(), functionName: 'setAnswer', args: [open] })
-    await send(w, { address: b.address, abi: b.abi, functionName: 'finalize' })
+    await send(w, { address: d.markets[mi].feed, abi: MOCK_FEED_ABI(), functionName: 'setAnswerAt', args: [open, BigInt(c.settlesAt / 1000)] })
+    await send(w, { address: b.address, abi: b.abi, functionName: 'finalize', args: [await roundsAt(d, c.settlesAt)] })
     const after = await closureState(b)
     log(`${sym} opened at $${Number(open) / 1e8} (${movePct}%). Pool owes ${Number(after.owed) / 1e6} USDC`)
     log(`paid ${await settleAll(w, b, c.id)} policies`)

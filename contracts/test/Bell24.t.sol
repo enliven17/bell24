@@ -35,7 +35,8 @@ contract Bell24Test is Test {
         aapl = new FaucetToken("Apple", "AAPLc", 8, 0);
         nvdaFeed = new MockFeed("NVDAc / USD", 100e8, address(this));
         aaplFeed = new MockFeed("AAPLc / USD", 200e8, address(this));
-        b = new Bell24(usdc, address(this), keeper, agent);
+        // From the artifact rather than `new`, so the test contract does not embed Bell24 and stays under the assembler limit.
+        b = Bell24(deployCode("Bell24.sol:Bell24", abi.encode(usdc, address(this), keeper, agent)));
         b.addMarket(IERC20Metadata(address(nvda)), AggregatorV3Interface(address(nvdaFeed)), "NVDAc");
         b.addMarket(IERC20Metadata(address(aapl)), AggregatorV3Interface(address(aaplFeed)), "AAPLc");
 
@@ -62,24 +63,43 @@ contract Bell24Test is Test {
         opensAt = closesAt + 65 hours;
         vm.prank(keeper);
         b.scheduleClosure(closesAt, opensAt);
-        uint32[] memory rates = new uint32[](2);
-        rates[0] = 3000;
-        rates[1] = 1500;
         uint8[] memory scores = new uint8[](2);
         scores[0] = 80;
         scores[1] = 30;
         vm.prank(agent);
-        b.setRates(b.currentClosure(), rates, scores, '{"headline":"test"}');
+        b.setRates(b.currentClosure(), _flat(3000, 1500), scores, '{"headline":"test"}');
+    }
+
+    /// The same rate for every tier of each market, market-major as setRates takes it.
+    function _flat(uint32 nvdaRate, uint32 aaplRate) internal pure returns (uint32[] memory r) {
+        r = new uint32[](18);
+        for (uint256 t; t < 9; t++) {
+            r[t] = nvdaRate;
+            r[9 + t] = aaplRate;
+        }
     }
 
     function _settle(int256 nvdaOpen, int256 aaplOpen) internal {
         vm.warp(closesAt);
-        b.lock();
+        b.lock(_latest());
         vm.warp(opensAt + 1);
         nvdaFeed.setAnswer(nvdaOpen);
         aaplFeed.setAnswer(aaplOpen);
         vm.warp(opensAt + 30 minutes);
-        b.finalize();
+        b.finalize(_latest());
+    }
+
+    /// Each feed's latest round id, in market order: the right hint whenever no update came after the bell.
+    function _latest() internal view returns (uint80[] memory r) {
+        r = new uint80[](2);
+        (r[0],,,,) = nvdaFeed.latestRoundData();
+        (r[1],,,,) = aaplFeed.latestRoundData();
+    }
+
+    function _rounds(uint80 nvdaRound, uint80 aaplRound) internal pure returns (uint80[] memory r) {
+        r = new uint80[](2);
+        r[0] = nvdaRound;
+        r[1] = aaplRound;
     }
 
     // ------------------------------------------------------------ maths
@@ -95,13 +115,18 @@ contract Bell24Test is Test {
         assertEq(b.maxPayout(1000e6, T_8_20), 120e6);
     }
 
-    function test_quoteFormula() public view {
-        // $1,000 at 3000 ppm per 10% band, 10% band, 5% deductible = $3.00
+    function test_quoteFormula() public {
+        // $1,000 at 3000 ppm = $3.00
         assertEq(b.quote(0, 1000e6, T_5_15), 3e6);
-        // 3% deductible costs 1.3586x and a 7% band: 1000 * 0.003 * 0.7 * 1.3586 = 2.85306
-        assertEq(b.quote(0, 1000e6, T_3_10), 2_853_060);
         // floor
         assertEq(b.quote(1, 10e6, T_8_20), 0.1e6);
+        // Each tier charges its own rate: tier t at (t + 1) * 1000 ppm costs $(t + 1) on $1,000.
+        uint32[] memory r = _flat(0, 1500);
+        for (uint256 t; t < 9; t++) r[t] = uint32((t + 1) * 1000);
+        b.setRates(1, r, new uint8[](2), "");
+        for (uint256 t; t < 9; t++) assertEq(b.quote(0, 1000e6, t), (t + 1) * 1e6);
+        assertEq(b.rateOf(1, 0, T_3_10), 1000);
+        assertEq(b.ratesOf(1, 0)[T_8_20], 9000);
     }
 
     function test_holdingsValue() public view {
@@ -178,9 +203,9 @@ contract Bell24Test is Test {
 
     function test_noQuoteNoSale() public {
         vm.warp(closesAt + 1);
-        b.lock();
+        b.lock(_latest());
         vm.warp(opensAt + 30 minutes);
-        b.finalize();
+        b.finalize(_latest());
         vm.prank(keeper);
         b.scheduleClosure(uint64(block.timestamp + 1 days), uint64(block.timestamp + 3 days));
         nvdaFeed.setAnswer(100e8);
@@ -262,10 +287,10 @@ contract Bell24Test is Test {
         vm.prank(lp);
         vm.expectRevert();
         b.withdraw(1e6, lp, lp);
-        b.lock();
+        b.lock(_latest());
         assertTrue(b.frozen());
         vm.warp(opensAt + 30 minutes);
-        b.finalize();
+        b.finalize(_latest());
         assertFalse(b.frozen());
         assertEq(b.maxWithdraw(lp), 100_000e6);
     }
@@ -314,7 +339,7 @@ contract Bell24Test is Test {
         vm.prank(alice);
         uint256 id = b.buyCover(0, 1000e6, T_5_15, 10e6);
         vm.warp(opensAt);
-        b.lock();
+        b.lock(_latest());
         assertEq(uint8(b.getClosure(1).phase), uint8(Bell24.Phase.Voided));
         assertEq(b.claim(id), 3e6);
         assertEq(usdc.balanceOf(alice), 1000e6);
@@ -326,7 +351,7 @@ contract Bell24Test is Test {
         b.buyCover(0, 1000e6, T_5_15, 10e6);
         b.setParams(2000, 1 hours, 30 minutes, 12 hours, false);
         vm.warp(closesAt); // feeds last moved a day before the close
-        b.lock();
+        b.lock(_latest());
         assertEq(uint8(b.getClosure(1).phase), uint8(Bell24.Phase.Voided));
         assertEq(b.unpaidOwed(), 3e6);
     }
@@ -343,20 +368,87 @@ contract Bell24Test is Test {
         vm.prank(alice);
         uint256 id = b.buyCover(0, 1000e6, T_5_15, 10e6);
         vm.warp(closesAt);
-        b.lock();
+        b.lock(_latest());
         vm.warp(opensAt + 30 minutes + 12 hours + 1);
         nvdaFeed.setAnswer(50e8);
-        b.finalize();
+        b.finalize(_latest());
         assertEq(uint8(b.getClosure(1).phase), uint8(Bell24.Phase.Voided));
         assertEq(b.claim(id), 3e6);
     }
 
     function test_finalizeTooEarly() public {
         vm.warp(closesAt);
-        b.lock();
+        b.lock(_latest());
         vm.warp(opensAt + 29 minutes);
+        uint80[] memory r = _latest();
         vm.expectRevert(Bell24.WrongPhase.selector);
-        b.finalize();
+        b.finalize(r);
+    }
+
+    // ------------------------------------------------------------ prices at a fixed time
+
+    /// The feed keeps moving after the bell. A late lock must still record the price at closesAt.
+    function test_lateLockRecordsThePriceAtTheBell() public {
+        vm.prank(alice);
+        uint256 id = b.buyCover(0, 1000e6, T_5_15, 10e6);
+        uint80[] memory atBell = _latest(); // rounds 1 and 1, both set in setUp, before the close
+        vm.warp(closesAt + 47 minutes);
+        nvdaFeed.setAnswer(97e8); // post-market slide
+        aaplFeed.setAnswer(196e8);
+        vm.warp(closesAt + 2 days); // Sunday night, overnight session already trading
+        nvdaFeed.setAnswer(92e8);
+
+        // The live prices are not the price at the bell: rejected.
+        uint80[] memory now_ = _latest();
+        vm.expectRevert(Bell24.BadRound.selector);
+        b.lock(now_);
+
+        b.lock(atBell);
+        assertEq(b.refPrice(1, 0), 100e8);
+        assertEq(b.refPrice(1, 1), 200e8);
+
+        // Monday: 91 at settlesAt is a -9% open against the 100 close, so $40 on $1,000 at a 5% deductible.
+        vm.warp(opensAt + 30 minutes);
+        nvdaFeed.setAnswer(91e8);
+        b.finalize(_latest());
+        assertEq(b.claim(id), 40e6);
+    }
+
+    function test_lockRejectsARoundBeforeTheOneAtTheBell() public {
+        vm.warp(closesAt - 1 hours);
+        nvdaFeed.setAnswer(101e8); // round 2, the one live at the bell
+        vm.warp(closesAt + 1);
+        vm.expectRevert(Bell24.BadRound.selector);
+        b.lock(_rounds(1, 1)); // round 1 was superseded before the bell
+        b.lock(_rounds(2, 1));
+        assertEq(b.refPrice(1, 0), 101e8);
+    }
+
+    function test_lockRejectsUnknownRoundAndWrongLength() public {
+        vm.warp(closesAt + 1);
+        vm.expectRevert(MockFeed.NoData.selector);
+        b.lock(_rounds(9, 1));
+        uint80[] memory one = new uint80[](1);
+        vm.expectRevert(Bell24.BadParams.selector);
+        b.lock(one);
+    }
+
+    /// Finalizing late in the window must not let anyone pick a better or worse Monday price.
+    function test_lateFinalizeRecordsThePriceAtSettlement() public {
+        vm.prank(alice);
+        uint256 id = b.buyCover(0, 1000e6, T_5_15, 10e6);
+        vm.warp(closesAt);
+        b.lock(_latest());
+        vm.warp(opensAt + 1);
+        nvdaFeed.setAnswer(91e8); // round 2: live at settlesAt
+        vm.warp(opensAt + 3 hours);
+        nvdaFeed.setAnswer(80e8); // round 3: later in the day
+        uint80[] memory latest = _latest();
+        vm.expectRevert(Bell24.BadRound.selector);
+        b.finalize(latest);
+        b.finalize(_rounds(2, 1));
+        assertEq(b.openPrice(1, 0), 91e8);
+        assertEq(b.claim(id), 40e6);
     }
 
     function test_ownerVoidOnlyBeforeLock() public {
@@ -364,7 +456,7 @@ contract Bell24Test is Test {
         vm.prank(keeper);
         b.scheduleClosure(uint64(block.timestamp + 1 days), uint64(block.timestamp + 3 days));
         vm.warp(block.timestamp + 1 days);
-        b.lock();
+        b.lock(_latest());
         vm.expectRevert(Bell24.WrongPhase.selector);
         b.voidClosure();
     }
@@ -386,18 +478,52 @@ contract Bell24Test is Test {
         vm.prank(alice);
         vm.expectRevert(Bell24.NotKeeper.selector);
         b.scheduleClosure(1, 2);
-        uint32[] memory rates = new uint32[](2);
+        uint32[] memory rates = _flat(3000, 1500);
         uint8[] memory scores = new uint8[](2);
         vm.prank(alice);
         vm.expectRevert(Bell24.NotAgent.selector);
         b.setRates(1, rates, scores, "");
-        rates[0] = 60_000; // above the bound
+        rates[4] = 60_000; // above the bound
         vm.prank(agent);
         vm.expectRevert(Bell24.BadParams.selector);
         b.setRates(1, rates, scores, "");
+        vm.prank(agent);
+        vm.expectRevert(Bell24.BadParams.selector);
+        b.setRates(1, new uint32[](2), scores, ""); // one rate per market is not one per tier
         vm.prank(alice);
         vm.expectRevert(Bell24.NotKeeper.selector);
         b.renew(alice, 0);
+    }
+
+    // ------------------------------------------------------------ rate changes
+
+    /// A leaked agent key must not be able to cheapen cover before the bell and buy it.
+    function test_agentCannotCutALiveRate() public {
+        uint32[] memory r = _flat(3000, 1500);
+        r[T_5_15] = 2999;
+        vm.prank(agent);
+        vm.expectRevert(Bell24.RateCut.selector);
+        b.setRates(1, r, new uint8[](2), "");
+        assertEq(b.quote(0, 1000e6, T_5_15), 3e6);
+    }
+
+    function test_agentCanRaiseAndWithdrawQuotes() public {
+        vm.prank(agent);
+        b.setRates(1, _flat(4000, 0), new uint8[](2), ""); // NVDA up, AAPL withdrawn
+        assertEq(b.quote(0, 1000e6, T_5_15), 4e6);
+        assertEq(b.quote(1, 1000e6, T_5_15), 0);
+        vm.prank(bob);
+        vm.expectRevert(Bell24.NoQuote.selector);
+        b.buyCover(1, 1000e6, T_5_15, 10e6);
+        // From no quote, any rate is a raise: the market reopens.
+        vm.prank(agent);
+        b.setRates(1, _flat(4000, 1000), new uint8[](2), "");
+        assertEq(b.quote(1, 1000e6, T_5_15), 1e6);
+    }
+
+    function test_ownerCanCutARate() public {
+        b.setRates(1, _flat(1000, 1500), new uint8[](2), "");
+        assertEq(b.quote(0, 1000e6, T_5_15), 1e6);
     }
 
     // ------------------------------------------------------------ autopilot
@@ -419,12 +545,9 @@ contract Bell24Test is Test {
         vm.warp(block.timestamp + 1 hours);
         vm.prank(keeper);
         b.scheduleClosure(uint64(block.timestamp + 1 days), uint64(block.timestamp + 3 days));
-        uint32[] memory rates = new uint32[](2);
-        rates[0] = 3000;
-        rates[1] = 3000;
         uint8[] memory scores = new uint8[](2);
         vm.prank(agent);
-        b.setRates(2, rates, scores, "");
+        b.setRates(2, _flat(3000, 3000), scores, "");
         // same month: $2 left, premium $3
         if (block.timestamp / 30 days == (block.timestamp - 4 days) / 30 days) {
             vm.prank(keeper);

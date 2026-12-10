@@ -64,8 +64,8 @@ export default function Hero() {
 
         <div className="hero-card notch notch-br">
           <p>
-            Stock tokens on Base trade all weekend. Their oracle doesn't. bell24 covers the jump that lands when Wall
-            Street reopens, and pays you automatically.
+            Stock tokens on Base trade all weekend. Their oracle doesn't. bell24 covers the drop from Friday's close to
+            Monday's open, and pays you automatically.
           </p>
           <div className="hero-actions">
             <Magnetic>

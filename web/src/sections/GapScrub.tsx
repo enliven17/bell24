@@ -130,7 +130,7 @@ export default function GapScrub() {
             </text>
             <line className="gs-oracle" x1={FRI} x2={MON} y1={CLOSE_Y} y2={CLOSE_Y} />
             <text className="gs-label gs-label-strong" x={FRI} y={CLOSE_Y - 14}>
-              Oracle frozen at Friday's close, $200.00
+              Oracle at Friday's close, $200.00
             </text>
             <path className="gs-line" d={weekendPath(0)} />
             <text className="gs-price mono" x={MON - 16} y="0">

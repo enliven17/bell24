@@ -27,20 +27,22 @@ contract FaucetToken is ERC20 {
 /// Testnet only. A Chainlink-shaped feed that the keeper mirrors from the real Base mainnet NAV feed.
 contract MockFeed is AggregatorV3Interface, Ownable {
     string public description;
-    int256 private _answer;
-    uint256 private _updatedAt;
     uint80 private _round;
+    mapping(uint80 => int256) private _answers;
+    mapping(uint80 => uint256) private _times;
     address public updater;
 
     event AnswerUpdated(int256 answer, uint256 updatedAt, uint80 round);
 
     error NotUpdater();
     error BadAnswer();
+    error BadTime();
+    error NoData();
 
     constructor(string memory description_, int256 answer_, address owner_) Ownable(owner_) {
         description = description_;
         updater = owner_;
-        _set(answer_);
+        _set(answer_, block.timestamp);
     }
 
     function decimals() external pure returns (uint8) {
@@ -53,18 +55,32 @@ contract MockFeed is AggregatorV3Interface, Ownable {
 
     function setAnswer(int256 answer_) external {
         if (msg.sender != updater && msg.sender != owner()) revert NotUpdater();
-        _set(answer_);
+        _set(answer_, block.timestamp);
+    }
+
+    /// Post an answer as of `updatedAt`, no earlier than the last round and no later than now. The keeper uses it to
+    /// copy the real feed's price at the bell into the mock, the way the real feed's round history records it.
+    function setAnswerAt(int256 answer_, uint256 updatedAt) external {
+        if (msg.sender != updater && msg.sender != owner()) revert NotUpdater();
+        if (updatedAt > block.timestamp || updatedAt < _times[_round]) revert BadTime();
+        _set(answer_, updatedAt);
     }
 
     function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80) {
-        return (_round, _answer, _updatedAt, _updatedAt, _round);
+        return (_round, _answers[_round], _times[_round], _times[_round], _round);
     }
 
-    function _set(int256 answer_) private {
+    /// Like Chainlink: reverts for a round that does not exist.
+    function getRoundData(uint80 r) external view returns (uint80, int256, uint256, uint256, uint80) {
+        if (r == 0 || r > _round) revert NoData();
+        return (r, _answers[r], _times[r], _times[r], r);
+    }
+
+    function _set(int256 answer_, uint256 updatedAt) private {
         if (answer_ <= 0) revert BadAnswer();
-        _answer = answer_;
-        _updatedAt = block.timestamp;
         _round++;
-        emit AnswerUpdated(answer_, block.timestamp, _round);
+        _answers[_round] = answer_;
+        _times[_round] = updatedAt;
+        emit AnswerUpdated(answer_, updatedAt, _round);
     }
 }
