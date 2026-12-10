@@ -183,3 +183,67 @@ test('a bad Yahoo print is replaced by the feed, and stops moving the price', as
   // Days the feed does not cover are left alone.
   assert.deepEqual(checkAgainstFeed(bad, rounds.slice(-4)).fixed, [])
 })
+
+test('daily bars fall back to Nasdaq when Yahoo fails, and fail only when both do', async () => {
+  const { dailyBars } = await import('../lib/data.mjs')
+  const { nyDate, nyTime } = await import('../lib/time.mjs')
+  const now = Date.UTC(2026, 11, 10, 20)
+  const rows = []
+  for (let t = now - 2 * 365 * 86_400_000; t < now; t += 86_400_000) {
+    const wd = new Date(t).getUTCDay()
+    if (wd === 0 || wd === 6) continue
+    const [y, m, d] = nyDate(t).split('-')
+    rows.unshift({ date: `${m}/${d}/${y}`, open: '$1,000.50', close: '$1,001.25' }) // newest first, like Nasdaq
+  }
+  const real = globalThis.fetch
+  const serve = (yahoo) => async (url) => {
+    if (String(url).includes('yahoo')) return yahoo()
+    const etf = String(url).includes('assetclass=etf')
+    return new Response(JSON.stringify({ data: etf ? null : { tradesTable: { rows } } }))
+  }
+  try {
+    globalThis.fetch = serve(() => new Response('', { status: 503 }))
+    const r = await dailyBars('NVDA', now)
+    assert.equal(r.source, 'Nasdaq')
+    assert.match(r.errors[0], /Yahoo Finance: 503/)
+    assert.equal(r.bars.at(-1).open, 1000.5)
+    assert.equal(r.bars.at(-1).t, nyTime(rows[0].date.replace(/(\d+)\/(\d+)\/(\d+)/, '$3-$1-$2'), 9, 30))
+    assert.ok(r.bars.every((b, i) => i === 0 || b.t > r.bars[i - 1].t))
+    globalThis.fetch = async () => new Response('', { status: 503 })
+    await assert.rejects(dailyBars('NVDA', now), /Yahoo Finance: 503.*Nasdaq: 503/)
+  } finally {
+    globalThis.fetch = real
+  }
+})
+
+test('the earnings calendar falls back to Yahoo, counting any earnings day in the closure', async () => {
+  const { earningsInClosure } = await import('../lib/data.mjs')
+  const fri = Date.UTC(2026, 11, 11, 21) // Fri Dec 11, 4pm ET
+  const at = { NVDA: [fri], AAPL: [Date.UTC(2027, 0, 28, 21)], META: [Date.UTC(2026, 11, 14, 12), Date.UTC(2026, 11, 16, 12)] }
+  const real = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (url, o) => {
+    const u = String(url)
+    seen.push(u)
+    if (u.includes('nasdaq.com')) return new Response('{"data":null}') // malformed: not "no earnings"
+    if (u.includes('fc.yahoo.com')) return new Response('', { status: 404, headers: { 'set-cookie': 'A3=session; Path=/' } })
+    assert.equal(o.headers.Cookie, 'A3=session')
+    if (u.includes('getcrumb')) return o.headers.Accept === 'application/json' ? new Response('', { status: 406 }) : new Response('abc123') // as live
+    assert.match(u, /crumb=abc123/)
+    const t = u.match(/quoteSummary\/(\w+)/)[1]
+    const earningsDate = (at[t] ?? []).map((ms) => ({ raw: ms / 1000 }))
+    return new Response(JSON.stringify({ quoteSummary: { result: [{ calendarEvents: { earnings: { earningsDate, isEarningsDateEstimate: t === 'META' } } }] } }))
+  }
+  try {
+    const r = await earningsInClosure('2026-12-11', '2026-12-14', ['NVDA', 'AAPL', 'META', 'GOOGL'])
+    assert.equal(r.source, 'Yahoo Finance')
+    assert.match(r.errors[0], /Nasdaq: Malformed/)
+    assert.deepEqual(Object.keys(r.earnings).sort(), ['META', 'NVDA'])
+    assert.match(r.earnings.META, /Mon.*estimated/)
+    // Both calendars down: the agent must not read that as a calm week.
+    globalThis.fetch = async () => new Response('', { status: 503 })
+    await assert.rejects(earningsInClosure('2026-12-11', '2026-12-14', ['NVDA']), /Nasdaq: 503.*Yahoo Finance: /)
+  } finally {
+    globalThis.fetch = real
+  }
+})

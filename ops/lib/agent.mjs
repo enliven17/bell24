@@ -49,7 +49,9 @@ export async function runAgent(markets, { closureId, closeDay, openDay, writeNot
   const unavailable = {}
   let earnings = {}
   try {
-    earnings = await earningsInClosure(closeDay, openDay, markets.map((m) => m.ticker))
+    const calendar = await earningsInClosure(closeDay, openDay, markets.map((m) => m.ticker))
+    if (calendar.errors.length) log(`agent: earnings calendar from ${calendar.source} (${calendar.errors.join('; ')})`)
+    earnings = calendar.earnings
   } catch (e) {
     log('agent: earnings calendar unavailable:', e.message)
     for (const m of markets) unavailable[m.symbol] = 'Earnings calendar unavailable'
@@ -58,7 +60,9 @@ export async function runAgent(markets, { closureId, closeDay, openDay, writeNot
   // The market floor needs five years of index weekends. Without them no stock can be priced safely.
   let floor = null
   try {
-    const indexGaps = weekendGaps(await dailyBars(INDEX, Date.now(), '10y'))
+    const index = await dailyBars(INDEX, Date.now(), 10)
+    if (index.errors.length) log(`agent: ${INDEX} from ${index.source} (${index.errors.join('; ')})`)
+    const indexGaps = weekendGaps(index.bars)
     if (indexGaps.length < INDEX_WEEKENDS) throw new Error(`only ${indexGaps.length} weekends of history`)
     floor = marketFloor(indexGaps)
   } catch (e) {
@@ -70,7 +74,9 @@ export async function runAgent(markets, { closureId, closeDay, openDay, writeNot
   for (const m of markets) {
     if (unavailable[m.symbol]) continue
     try {
-      let bars = await dailyBars(m.ticker)
+      const history = await dailyBars(m.ticker)
+      if (history.errors.length) log(`agent: ${m.ticker} from ${history.source} (${history.errors.join('; ')})`)
+      let bars = history.bars
       // Yahoo's prints are checked against the feed the contract settles on; a bad one is replaced, not priced.
       try {
         const checked = checkAgainstFeed(bars, await feedHistory(mainnetClient, m.feed, Date.now() - 400 * 86_400_000))
@@ -112,7 +118,7 @@ export async function runAgent(markets, { closureId, closeDay, openDay, writeNot
     headline: words.headline.slice(0, 140),
     body: words.body.slice(0, 600),
     writer: written ? AGENT_MODEL : 'template',
-    inputs: ['Weekend gaps, last 52 closures (Yahoo Finance)', `${INDEX} weekend gaps, last five years (market floor)`, 'Earnings calendar (Nasdaq)', 'Chainlink NAV feeds on Base'],
+    inputs: ['Weekend gaps, last 52 closures (Yahoo Finance, Nasdaq as fallback)', `${INDEX} weekend gaps, last five years (market floor)`, 'Earnings calendar (Nasdaq, Yahoo Finance as fallback)', 'Chainlink NAV feeds on Base'],
     markets: Object.fromEntries(
       Object.entries(priced).map(([s, p]) => [s, { score: p.score, level: p.level, mult: p.mult, rate: p.rate, sigma: p.sigma, drivers: p.drivers, gaps: p.gaps }]),
     ),
