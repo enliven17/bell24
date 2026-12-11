@@ -2,17 +2,17 @@
   "network": "base-sepolia",
   "chainId": 84532,
   "testnet": true,
-  "deployBlock": 66544642,
+  "deployBlock": 70399569,
   "owner": "0xd1fef3b6CaC5ff51f4526A305f8158285c175adb",
-  "bell24": "0x1b762e5c667388f4466257ac1ecd5c8184078528",
-  "usdc": "0x5a3b44529d16d9c357d3cbf3bfe85728741ff174",
+  "bell24": "0xed8f51234ccb468d2cf4e06eeefc9184d80f7d51",
+  "usdc": "0x08e0170bb2e7121739ebab992798345cfccb80cf",
   "markets": [
     {
       "symbol": "NVDAc",
       "name": "NVIDIA",
       "ticker": "NVDA",
-      "token": "0xf19e95a72c29d27ec664821428296b89f9c17a01",
-      "feed": "0x09b8dbce14de8419f5b10ac11ce9401e2ddf7bd4",
+      "token": "0x7c0b974f50aec85f36a14cd6d2c2976ed6db18a8",
+      "feed": "0xf49b1348a0b1d7c7949966c3ac96e520979c987f",
       "mainnetToken": "0xb20000000000000000000078ee7ce2fE4908108C",
       "mainnetFeed": "0x04689a41629776563E6822F76f2e57D148d28513"
     },
@@ -20,8 +20,8 @@
       "symbol": "AAPLc",
       "name": "Apple",
       "ticker": "AAPL",
-      "token": "0x3ed08ae5df9b99a4bdc4a8f5f814d5428e3b8f24",
-      "feed": "0x16b0d7190eebe37a5530a25bb22c5fd13aff90ed",
+      "token": "0x2cd92d1ca526c4cbcc72deee41632f3d3d1f25a6",
+      "feed": "0xbcefad9f032de2df640f0630428859c7f955daab",
       "mainnetToken": "0xb200000000000000000000C2e324d24d7eEcd1fb",
       "mainnetFeed": "0x787f13dEa48Db0897CbCDD985de77809D837F988"
     },
@@ -29,8 +29,8 @@
       "symbol": "METAc",
       "name": "Meta",
       "ticker": "META",
-      "token": "0xbda26fa21225e8c892dc8a6b639d723e7372f80b",
-      "feed": "0xc81b39d1fbc9f9872f5266c88f318bbd3225ae59",
+      "token": "0x9295b6c3cab7d7620b16e73077b2a386c93ed103",
+      "feed": "0x8dbf258005d1c60922ac4762cb25cc7004f0f4d3",
       "mainnetToken": "0xb2000000000000000000008bC8786B856E61707C",
       "mainnetFeed": "0x6526aE6797A76123638b863AeE4dD27Ba4E4b27D"
     },
@@ -38,8 +38,8 @@
       "symbol": "GOOGLc",
       "name": "Alphabet",
       "ticker": "GOOGL",
-      "token": "0x4852af26f99162e603175dbf08d4ed7c7d26fb72",
-      "feed": "0x8a94bc54a93e18c44fd5650a795104c8ead741e2",
+      "token": "0xd792498075739a770cedb8dfb89f5bbec1eeee3b",
+      "feed": "0xd032f54fc4d06aa5a207421493788a91e64602b7",
       "mainnetToken": "0xb2000000000000000000002D0BA3164cc74f58B7",
       "mainnetFeed": "0x5bF49E0ffA937CE2FfF033c739aD7C634c4D34F2"
     }
